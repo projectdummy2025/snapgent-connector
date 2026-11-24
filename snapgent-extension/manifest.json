@@ -35,8 +35,7 @@
     "extension_pages": "script-src 'self'; connect-src 'self' ws://127.0.0.1:17613 http://127.0.0.1:17613 ws://localhost:17613 http://localhost:17613;"
   },
   "background": {
-    "service_worker": "background.js",
-    "scripts": ["core/guard.js", "background.js"]
+    "service_worker": "background.js"
   },
   "icons": {
     "16": "icon.png",
@@ -76,6 +75,12 @@
       "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "providers/claude.js", "core/main.js"],
       "css": ["overlay.css"],
       "run_at": "document_idle"
+    },
+    {
+      "matches": ["https://gemini.google.com/*"],
+      "js": ["providers/gemini-tap.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
     },
     {
       "matches": ["https://gemini.google.com/*"],
@@ -142,6 +147,12 @@
       "js": ["core/config.js", "core/antislop-data.js", "core/parser.js", "core/guard.js", "providers/qwen-coder.js", "core/main.js"],
       "css": ["overlay.css"],
       "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["providers/gemini-tap.js"],
+      "matches": ["https://gemini.google.com/*"]
     }
   ]
 }

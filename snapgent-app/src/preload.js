@@ -34,6 +34,7 @@ const MAIN_WORLD = {
   "chatgpt.com": "chatgpt-cm",
   "chat.openai.com": "chatgpt-cm",
   "chat.qwen.ai": "qwen-net",
+  "gemini.google.com": "gemini-tap",
 };
 
 const host = location.hostname;
