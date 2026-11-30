@@ -18,15 +18,14 @@
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const log = (...a) => console.log("[snapgentV3]", ...a);
 
-  // ── Anti-bot mitigation (EXPERIMENTAL) ──────────────────────────────────
-  // Suspected contributor to Arena's captcha: the agentic loop sends turns
-  // back-to-back with near-zero, perfectly regular delay (~200ms settle),
-  // which behavioral risk-scoring (reCAPTCHA/Cloudflare) can read as a bot
-  // signal alongside the necessarily-synthetic input events. This adds a
-  // small randomized human-reaction-time delay before each send.
+  // ── Anti-bot mitigation ───────────────────────────────────────────────────
+  // The agentic loop used to send turns back-to-back with a near-constant
+  // ~200ms settle, which can read as a burst to rate limiting / behavioral
+  // risk scoring. A randomized human-reaction-time delay before each send
+  // spaces tool-result injections out. DeepSeek keeps its wider range.
   // REVERT: flip HUMANIZE_SEND to false - single toggle, no other changes needed.
-  const HUMANIZE_SEND = false; // didn't prevent Arena's captcha (fires on turn 1 already) - revert
-  const SEND_JITTER_MS = [400, 1400]; // [min, max] ms, randomized per send
+  const HUMANIZE_SEND = true;
+  const SEND_JITTER_MS = [1500, 4000]; // [min, max] ms, randomized per send
   function jitterBeforeSend() {
     if (!HUMANIZE_SEND && P.id !== "deepseek") return Promise.resolve();
     const [lo, hi] = P.id === "deepseek" ? [1500, 4000] : SEND_JITTER_MS;
@@ -257,6 +256,12 @@
     // into the NEW conversation the user had just opened (validated live, 2026-06).
     // autoResume never resumes the turn whose id matches this baseline.
     bootBaselineId: null,
+    // Highest turn count seen during the current bootstrap. Used to detect the
+    // user opening a DIFFERENT (empty) chat mid-bootstrap: Gemini clears the turn
+    // list on New chat while keeping the old /app/<id> URL, so conversationKey
+    // alone cannot tell the two chats apart.
+    startMaxTurns: 0,
+    startTurnsDropAt: 0,
     injecting: false,
     toolRunning: false,
     toolStart: 0,
@@ -498,7 +503,7 @@
   const FALLBACK_TURN_TEXT =
     "ChatGPT returned an empty placeholder reply for this conversation - open a new chat and Start again.";
 
-  async function waitForResponse(base) {
+  async function waitForResponse(base, hardMs) {
     const t0 = Date.now();
     // INACTIVITY timeout (not total-elapsed): the loop only gives up after this
     // long with NO streaming AND no text change. lastActiveAt is refreshed every
@@ -560,6 +565,14 @@
     const GEN_STOP_GRACE_MS = 2500;
 
     while (Date.now() - lastActiveAt < TIMEOUT) {
+      // Inactivity alone is not enough for the bootstrap: a wedged "generating"
+      // flag keeps refreshing lastActiveAt forever (seen live on Gemini), leaving
+      // the bar stuck on "Starting…" with no way out. Bootstrap callers pass a
+      // hard wall-clock cap; normal tool-loop waits leave it unset.
+      if (hardMs && Date.now() - t0 > hardMs) {
+        diag("wait.hardTimeout", { hardMs, totalMs: Date.now() - t0 });
+        return { kind: "timeout" };
+      }
       if (A.stop) return { kind: "stopped" };
       // SCROLL-AWAY RULE: while the user scrolls up, NOTHING is read or run.
       // Hold here (and keep the inactivity clock alive, since this is the user
@@ -2519,6 +2532,8 @@
     A.starting = true;
     const myGen = ++A.startGen;   // identity of THIS bootstrap
     A.startingKey = null;          // unknown until the conversation gets an id
+    A.startMaxTurns = P.assistantCount() + P.userCount();
+    A.startTurnsDropAt = 0;
     const alive = () => A.startGen === myGen; // false once superseded/aborted
     A.toolCallsSinceReminder = 0; // fresh reminder cadence for the new session
     ui.setStarting(true);
@@ -2579,7 +2594,7 @@
       // (syncSessionState pins A.startingKey to the conversation id once the chat
       // has content, and aborts this bootstrap if the user opens a new empty chat.)
       decorate.sweep(); // show the animated "Starting Up" chip immediately
-      const startRes = await waitForResponse(base);
+      const startRes = await waitForResponse(base, 120000);
       if (!alive()) return;
       // The user halted the bootstrap (our Stop or the site's native stop). Do
       // NOT declare the session ready - abort quietly so "Start" stays available.
@@ -2606,7 +2621,7 @@
           decorate.toolBox(startRes.item, "Loading commands", "done", `${activeTools().length} commands`, true);
         }
         const base2 = await submitAndGetBase(toolFeedback);
-        const readyRes = await waitForResponse(base2); // wait for "I'm ready" reply
+        const readyRes = await waitForResponse(base2, 120000); // wait for "I'm ready" reply
         if (!alive()) return;
         if (A.stop || readyRes.kind === "stopped") { diag("start.aborted", { kind: readyRes.kind }); return; }
       } else if (startRes.kind === "fallback_turn") {
@@ -2656,6 +2671,23 @@
         decorate.sweep();
       }
     }
+  }
+
+  // Escape hatch for a bootstrap that never settles (e.g. Gemini's wedged
+  // generating flag). Invalidates the in-flight startSession via startGen so its
+  // finally never resurrects the "Starting…" state, and releases every lock the
+  // bootstrap may have taken.
+  function abortStart() {
+    diag("start.cancelled", { wasStarting: A.starting });
+    A.startGen++;
+    A.stop = true;
+    A.starting = false;
+    A.startingKey = null;
+    A.startMaxTurns = 0;
+    A.startTurnsDropAt = 0;
+    ui.setStarting(false);
+    ui.inputCover(false);
+    P.setInputLock(false);
   }
 
   // ════════════════════════════════════════════════════════════════════════
@@ -3696,6 +3728,7 @@
     function onActionClick() {
       const kind = actionBtn.dataset.kind;
       if (kind === "start" || kind === "start-degraded") startSession();
+      else if (kind === "cancel-start") abortStart();
     }
 
     // ── Custom prompt (persisted) ───────────────────────────────────────────
@@ -4165,6 +4198,7 @@
     function renderBar() {
       if (!bar) return;
       setTarget(selectedTargetId);
+      actionBtn.title = ""; // per-state tooltips below must not leak into other states
       // indicator = an optional leading spinner; msg = the wrappable text.
       let toneClass = "standby", indicator = "", msg = "", label = "", kind = "", disabled = false, warn = false;
       // Orphaned page: check FIRST and return. Nothing below can be true any
@@ -4186,7 +4220,9 @@
         toneClass = "starting";
         indicator = `<span class="zs-spin"></span>`;
         msg = `Starting…`;
-        label = "Starting…"; kind = "starting"; disabled = true;
+        // Clickable so a wedged bootstrap is always recoverable without a reload.
+        label = "Cancel"; kind = "cancel-start"; disabled = false;
+        actionBtn.title = "Cancel a stuck start";
       } else if (A.started && selectedTargetId !== "roblox") {
         const server = (A.bridge.servers || []).find((item) => item.id === selectedTargetId);
         const tools = activeTools().length || (server && server.tools) || 0;
@@ -5528,7 +5564,21 @@
     // the new chat shows its own status instead of a stale "Starting…".
     if (A.starting) {
       const key = P.conversationKey();
-      if (A.startingKey == null) {
+      const turns = P.assistantCount() + P.userCount();
+      if (turns > A.startMaxTurns) A.startMaxTurns = turns;
+      // A NEW chat clears the turn list. On Gemini the URL keeps the previous
+      // /app/<id> until the first message is sent, so the key check below cannot
+      // see the move. Require the empty state to persist briefly so a transient
+      // Angular re-render never aborts a healthy bootstrap.
+      if (A.startMaxTurns > 0 && turns === 0 && P.chatIsEmpty()) {
+        if (!A.startTurnsDropAt) A.startTurnsDropAt = Date.now();
+        else if (Date.now() - A.startTurnsDropAt > 1500) abortStart();
+      } else {
+        A.startTurnsDropAt = 0;
+      }
+      if (!A.starting) {
+        // abortStart() just invalidated this bootstrap; let the state recompute.
+      } else if (A.startingKey == null) {
         if (key && !P.chatIsEmpty()) A.startingKey = key; // pin the stable id
       } else if (key !== A.startingKey && P.chatIsEmpty()) {
         A.startGen++;

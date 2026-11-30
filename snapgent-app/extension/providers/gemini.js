@@ -153,17 +153,13 @@ const ZSProvider = (() => {
   // The composer box the Start gate hides as one unit.
   const composerFrame = () => document.querySelector(S.inputArea);
 
-  // Where the core mounts its in-flow status bar. The <input-area-v2> composer
-  // sits inside a flex-COLUMN <fieldset.input-area-container>, so inserting the
-  // bar right before the composer makes it span the full input width and push
-  // the composer down (validated live). Returns {parent, before}.
-  function barMount() {
-    const ia = composerFrame();
-    if (!ia) return null;
-    const col = ia.parentElement; // fieldset.input-area-container (flex column)
-    if (!col) return null;
-    return { parent: col, before: ia };
-  }
+  // Keep the bar OUT of Gemini's framework-managed composer. An in-flow bar is
+  // position:static and inherits the composer's low stacking context: on the
+  // landing page ("Where should we start?") it renders fine, but every click -
+  // Start AND both dropdowns - lands on a Gemini overlay instead of our controls.
+  // Anchored mode keeps #zs-bar inside #zs-root (z-index 2147483600) and reserves
+  // padding on the composer, so all controls stay clickable on every Gemini page.
+  const barAnchor = () => composerFrame();
 
   // ── Input lock ────────────────────────────────────────────────────────────
   // Quill is a contenteditable: flipping contenteditable=false would also block
@@ -815,7 +811,7 @@ const ZSProvider = (() => {
     assistantCount, userCount, lastAssistant, readAssistant,
     streamLen, snapshot,
     // composer / state
-    getEditor, editorText, chatIsEmpty, isFreshChat, composerFrame, barMount,
+    getEditor, editorText, chatIsEmpty, isFreshChat, composerFrame, barAnchor,
     setInputLock, typeAndSend, stopGeneration,
     isGenerating, isBusyNow, isHardGenerating,
     enforceComposer, ensureComposerReady,

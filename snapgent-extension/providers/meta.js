@@ -89,8 +89,32 @@ const ZSProvider = (() => {
     // (Réflexion). We force think_hard - Instantané gives markedly worse replies.
     modeBtn: '[data-testid="composer-mode-dropdown-button"]',
     modeOptHard: '[data-testid="composer-mode-option-think_hard"]',
-    reasoning: '[data-testid="thinking-status"],[data-testid="subagent-cot-list"]',
-    codeWrap: ".ur-code-block",  // wraps both the JSON viewer and plain <pre> code
+    thinkToggle: [
+      'button[aria-label*="thinking" i]',
+      'button[data-testid*="thinking" i]',
+      '[role="button"][aria-label*="thinking" i]',
+      '[role="button"][data-testid*="thinking" i]',
+    ].join(","),
+    reasoning: [
+      '[data-testid="thinking-status"]',
+      '[data-testid="subagent-cot-list"]',
+      '[data-testid*="thinking" i]',
+      '[data-testid*="thought" i]',
+      '[data-testid*="reasoning" i]',
+      '[data-testid*="cot" i]',
+      '[class*="thinking" i]',
+      '[class*="reasoning" i]',
+    ].join(","),
+    codeWrap: [
+      ".ur-code-block",
+      '[class*="code-block" i]',
+      '[class*="code_block" i]',
+      '[data-testid*="code-block" i]',
+      '[data-testid*="code_block" i]',
+      '[data-testid*="codeviewer" i]',
+      '[class*="codeviewer" i]',
+      '[class*="code-viewer" i]',
+    ].join(","),
     errorSurfaces:
       '[role="alert"],[class*="toast"],[class*="error"],[class*="alert"]',
   };
@@ -114,8 +138,8 @@ const ZSProvider = (() => {
   // Meta streams with a hard stop-button signal for the WHOLE generation (incl.
   // the "Réflexion" reasoning phase), so idle windows can be tight (like Gemini).
   const timings = {
-    GEN_IDLE_MS: 1500,
-    REASON_IDLE_MS: 12000,
+    GEN_IDLE_MS: 3500,
+    REASON_IDLE_MS: 15000,
     WARMUP_MS: 45000,
     REASON_NOREPLY_MS: 90000,
     STABLE_MS: 9000,
@@ -169,7 +193,98 @@ const ZSProvider = (() => {
   // nested; excluded when we read it). For a user turn it is the turn itself.
   function bodyOf(item) {
     if (!item) return null;
-    return isAssistantItem(item) ? item.querySelector(S.asst) : item;
+    if (!isAssistantItem(item)) return item;
+    const asst = item.querySelector(S.asst);
+    if (!asst) return item;
+    // Defensive check: if the assistant message container doesn't contain the command block
+    // but the turn item does (e.g. widget rendered as a sibling), use the turn item.
+    if (!asst.querySelector(S.codeWrap) && !asst.querySelector("pre") &&
+        (item.querySelector(S.codeWrap) || item.querySelector("pre") || /"(?:command|tool)"\s*:/.test(item.textContent || ""))) {
+      return item;
+    }
+    return asst;
+  }
+
+  // True if element is a trigger for reasoning / thinking mode (button or dynamic action status)
+  function isThinkingTrigger(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.closest && el.closest(S.codeWrap + ", pre, code, .zs-chip")) return false;
+    const txt = (el.textContent || "").trim();
+    // 1. "Show thinking", "Hide thinking", "Thinking", etc.
+    if (/^(?:show|hide|tampilkan|sembunyikan|afficher|masquer)\s+(?:thinking|pemikiran|r[ée]flexion)|thinking\s*(?:process|status)?$/i.test(txt)) {
+      return true;
+    }
+    // 2. Action verbs with ellipsis (e.g. "Listing...", "Thinking...", "Searching...", etc.)
+    if (/^(?:thinking|listing|searching|planning|analyzing|reading|working|browsing|evaluating|executing|calling)\b.*(?:\.{2,3}|…)/i.test(txt)) {
+      return true;
+    }
+    // 3. Any short action verb + "..." (up to 30 chars) if accompanied by SVG or spinner
+    if (/^[A-Za-z\s_-]{3,25}(?:\.{2,3}|…)$/.test(txt)) {
+      if (el.querySelector && el.querySelector("svg, [class*='spin'], [class*='loader']")) return true;
+      if (el.previousElementSibling && (el.previousElementSibling.tagName === "SVG" || (el.previousElementSibling.matches && el.previousElementSibling.matches("svg, [class*='spin']")))) return true;
+      if (el.parentElement && el.parentElement.querySelector("svg, [class*='spin']")) return true;
+    }
+    return false;
+  }
+
+  // Climb from a thinking trigger to its enclosing thinking container, without including the reply code block.
+  function findThinkingContainer(el, root) {
+    if (!el) return null;
+    const directAncestor = el.closest ? el.closest(S.reasoning + ', details, [data-testid*="cot" i], [data-testid*="thought" i]') : null;
+    if (directAncestor && root && root.contains(directAncestor) && directAncestor !== root) {
+      return directAncestor;
+    }
+    let cur = el;
+    while (cur && cur.parentElement && cur.parentElement !== root) {
+      const p = cur.parentElement;
+      if (p.querySelector) {
+        // If the parent already contains the response code block or message action buttons, cur is the thinking block child
+        if (p.querySelector(S.codeWrap) || p.querySelector("pre") ||
+            p.querySelector('button[aria-label*="Copy" i], button[aria-label*="Copier" i], button[aria-label*="Share" i]') ||
+            (cur.nextElementSibling && (cur.nextElementSibling.querySelector(S.codeWrap) || cur.nextElementSibling.querySelector("pre")))) {
+          return cur;
+        }
+      }
+      cur = p;
+    }
+    return cur || el;
+  }
+
+  // Find Meta AI's reasoning / "Thinking" section within a turn.
+  function thinkingEl(item) {
+    if (!item) return null;
+    const direct = item.querySelector ? item.querySelector(S.reasoning) : null;
+    if (direct) return direct;
+
+    const b = bodyOf(item) || item;
+    const candidates = b.querySelectorAll
+      ? [...b.querySelectorAll('button, [role="button"], summary, [aria-expanded], [class*="status" i], div, span')]
+      : [];
+    for (const el of candidates) {
+      if (isThinkingTrigger(el)) {
+        return findThinkingContainer(el, b);
+      }
+    }
+
+    // Callout box with left border (Meta AI reasoning box style seen in in-progress turns)
+    const callouts = b.querySelectorAll ? [...b.querySelectorAll('[class*="border-l"], blockquote')] : [];
+    for (const c of callouts) {
+      if (c.closest && c.closest(S.codeWrap + ", pre, .zs-chip")) continue;
+      return findThinkingContainer(c, b);
+    }
+
+    return null;
+  }
+
+  // True if `item` has begun reasoning/thinking but produced no actual answer yet.
+  function reasoningInProgress(item) {
+    if (!item) return false;
+    const th = thinkingEl(item);
+    if (!th) return false;
+    const b = bodyOf(item);
+    if (!b) return true;
+    const replyTxt = textWithout(b, ".zs-chip").trim();
+    return replyTxt.length === 0;
   }
 
   const allItems = () => domTurns();
@@ -197,6 +312,23 @@ const ZSProvider = (() => {
   const chatIsEmpty = () => allItems().length === 0;
 
   // ── Text extraction ─────────────────────────────────────────────────────────
+  // Identify Meta AI's JSON-viewer widget (interactive Tree/Raw widget with toolbar,
+  // or a code block carrying command JSON).
+  function isCodeViewer(n) {
+    if (!n || n.nodeType !== 1) return false;
+    if (n.tagName === "PRE") return false;
+    if (n.querySelector && n.querySelector("pre")) return false; // has a real pre -> preText handles it
+    if (n.matches && n.matches(S.codeWrap)) return true;
+    const txt = n.textContent || "";
+    if (/"(?:command|tool)"\s*:/.test(txt)) {
+      const btns = n.querySelectorAll ? [...n.querySelectorAll('button, [role="tab"], [role="button"], span, div')] : [];
+      const hasRaw = btns.some((b) => (b.textContent || "").trim().toLowerCase() === "raw");
+      const hasTree = btns.some((b) => (b.textContent || "").trim().toLowerCase() === "tree");
+      if (hasRaw || hasTree) return true;
+    }
+    return false;
+  }
+
   // Walk the tree skipping the core's chip, the reasoning blocks, and any extra
   // excluded subtree. A <pre> is special-cased: Meta renders each code line as a
   // block <span> with NO newline text node, so plain textContent collapses the
@@ -205,11 +337,14 @@ const ZSProvider = (() => {
   function textWithout(root, excludeSel) {
     if (!root) return "";
     const skip = ".zs-chip, " + S.reasoning + (excludeSel ? ", " + excludeSel : "");
+    const th = thinkingEl(root);
     let t = "";
     const walk = (n) => {
       if (n.nodeType === 3) { t += n.nodeValue; return; }
       if (n.nodeType !== 1) return;
       if (n.matches && n.matches(skip)) return;
+      // Exclude the thinking container and all its descendants so reasoning never leaks into reply
+      if (th && (th === n || th.contains(n))) return;
       // A ```json fence renders as the INTERACTIVE JSON-VIEWER widget (a
       // .ur-code-block with a JSON/Tree/Raw toolbar and a collapsible tree), NOT
       // a <pre>. In its Tree view it injects a ▶/▼ expander glyph BEFORE every
@@ -217,16 +352,11 @@ const ZSProvider = (() => {
       // `{"command":"get_studio_state",▶"params":{}}`. That corrupted JSON made
       // JSON.parse fail → a "bad JSON" parse_error every time the model emitted a
       // command with a nested object, then it retried, re-rendered, and failed
-      // again (the reported spam). Detect the viewer (a .ur-code-block with no
-      // <pre>) and hand the parser the cleaned JSON instead of the raw tree text.
-      if (n.matches && n.matches(S.codeWrap) && !n.querySelector("pre")) {
-        // The viewer's Tree view does not just decorate the JSON, it ABRIDGES it:
-        // a large array/object is rendered as a summary placeholder instead of its
-        // contents, e.g. `…,"edits":[1 item]}}` for a 19k-char multi_edit payload
-        // (reproduced live 2026-08-13 - that is the "bad JSON" parse_error on any
-        // big command). The full source only exists in the viewer's Raw tab. Flip
-        // command-shaped viewers to Raw; the widget then renders a real <pre> and
-        // the branch below reads the complete JSON.
+      // again (the reported spam). Detect the viewer and hand the parser the
+      // cleaned JSON instead of the raw tree text.
+      if (isCodeViewer(n)) {
+        // Flip command-shaped viewers to Raw; the widget then renders a real <pre>
+        // and the branch below reads the complete JSON.
         ensureRawView(n);
         t += cleanJsonViewer(n.textContent || "");
         return;
@@ -250,12 +380,22 @@ const ZSProvider = (() => {
       if (_rawSwitched.has(wrap)) return;
       const txt = wrap.textContent || "";
       if (!/"(?:command|tool)"\s*:/.test(txt)) return;
-      const btn = [...wrap.querySelectorAll('button,[role="tab"]')].find(
+      const btns = wrap.querySelectorAll
+        ? [...wrap.querySelectorAll('button, [role="tab"], [role="button"], div, span')]
+        : [];
+      const btn = btns.find(
         (b) => (b.textContent || "").trim().toLowerCase() === "raw"
       );
       if (!btn) return;
       _rawSwitched.add(wrap);
-      btn.click();
+      const fire = (el, type) => {
+        try {
+          el.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", button: 0 }));
+        } catch {}
+      };
+      fire(btn, "pointerdown");
+      fire(btn, "pointerup");
+      try { btn.click(); } catch {}
       diag("meta.jsonviewer.raw", { len: txt.length });
     } catch {}
   }
@@ -267,7 +407,7 @@ const ZSProvider = (() => {
   function cleanJsonViewer(text) {
     const t = text.replace(/[▲▴▶▸►▼▾◀◂]/g, "");
     const i = t.indexOf("{");
-    return i > 0 ? t.slice(i) : t;
+    return i >= 0 ? t.slice(i) : t;
   }
   // Rebuild a <pre>'s source: join the code element's per-line block children
   // with "\n". A single-line block (no element children) falls back to textContent.
@@ -417,34 +557,75 @@ const ZSProvider = (() => {
     [...document.querySelectorAll(S.stopBtn)].find((b) => b.getClientRects().length > 0) || null;
 
   function streamText(item) {
+    if (!item) return "";
     const b = bodyOf(item);
-    return b ? textWithout(b, ".zs-chip") : "";
+    const th = thinkingEl(item);
+    const thTxt = th ? (th.textContent || "") : "";
+    const rTxt = b ? textWithout(b, ".zs-chip") : "";
+    return thTxt ? (thTxt + "\n" + rTxt) : rTxt;
   }
   const streamLen = (item) => streamText(item === undefined ? lastAssistant() : item).length;
 
-  let _streamMax = -1, _streamAt = 0, _streamItem = null;
+  function snapshot() {
+    try {
+      const it = lastAssistant();
+      if (!it) return { th: 0, rp: 0 };
+      const th = thinkingEl(it);
+      const b = bodyOf(it);
+      return {
+        th: th ? (th.textContent || "").length : 0,
+        rp: b ? textWithout(b).length : 0,
+      };
+    } catch { return { th: 0, rp: 0 }; }
+  }
+
+  // True if Meta AI has rendered the final response action buttons (Thumbs Up, Thumbs Down, Copy, Share).
+  // These buttons are only rendered when generation has fully completed.
+  function hasTurnActions(item) {
+    if (!item) return false;
+    const b = bodyOf(item) || item;
+    const btns = b.querySelectorAll ? [...b.querySelectorAll('button, [role="button"]')] : [];
+    return btns.some((btn) => {
+      if (btn.closest && btn.closest(S.codeWrap + ", pre, .zs-chip")) return false;
+      const aria = (btn.getAttribute("aria-label") || "").toLowerCase();
+      const testid = (btn.getAttribute("data-testid") || "").toLowerCase();
+      const txt = (btn.textContent || "").toLowerCase();
+      return /like|dislike|thumb|copier|copy|share|partager/i.test(aria + " " + testid + " " + txt);
+    });
+  }
+
+  let _lastSnap = { th: 0, rp: 0 }, _streamAt = 0, _streamItem = null;
   function sampleStream() {
     const item = lastAssistant();
-    const len = streamText(item).length;
+    const snap = snapshot();
     const now = Date.now();
-    if (item !== _streamItem || len < _streamMax - 400) {
-      _streamItem = item; _streamMax = len; _streamAt = now; return;
+    if (item !== _streamItem) {
+      _streamItem = item;
+      _lastSnap = snap;
+      _streamAt = (snap.th > 0 || snap.rp > 0) ? now : 0;
+      return;
     }
-    if (len > _streamMax) { _streamMax = len; _streamAt = now; }
+    // If either thinking text grew OR reply text grew, stream is actively producing tokens!
+    if (snap.th > _lastSnap.th || snap.rp > _lastSnap.rp) {
+      _streamAt = now;
+    }
+    _lastSnap = snap;
   }
-  const grewWithin = (ms) => _streamMax > 1 && Date.now() - _streamAt < ms;
+  const grewWithin = (ms) => (_lastSnap.th > 0 || _lastSnap.rp > 0) && Date.now() - _streamAt < ms;
 
   function genActive() {
     sampleStream();
-    // The stop button is Meta's authoritative "still working" signal and stays up
-    // through the ENTIRE Réflexion reasoning phase (which can run minutes, sometimes
-    // with a stray reply fragment emitted BEFORE the reasoning even starts). Trust it
-    // outright: present = generating, no timer cap. When it is gone, fall back to the
-    // stream-growth idle window. Previously genActive only trusted the button for a
-    // 10s growth window, so a long reasoning phase read as "generation ended" ~40s
-    // early, the loop abandoned the turn, lastGenAt went stale, and the eventual
-    // command landed orphaned ("not run").
+    // The stop button is Meta's authoritative "still working" signal when present.
     if (stopButton()) return true;
+    const it = lastAssistant();
+    if (reasoningInProgress(it)) {
+      return grewWithin(timings.REASON_IDLE_MS);
+    }
+    // While the assistant turn has not rendered its completion action bar (copy/share/like),
+    // allow a wider idle window so pauses between thinking and JSON generation do not finalize early.
+    if (it && !hasTurnActions(it)) {
+      return grewWithin(timings.GEN_IDLE_MS * 2);
+    }
     return grewWithin(timings.GEN_IDLE_MS);
   }
   const isGenerating = genActive;
@@ -456,18 +637,18 @@ const ZSProvider = (() => {
   const findContinueBtn = () => null;
   const clickContinueBtn = () => false;
 
-  function snapshot() {
-    try {
-      const b = bodyOf(lastAssistant());
-      return { th: 0, rp: b ? textWithout(b).length : 0 };
-    } catch { return {}; }
-  }
-
   function readAssistant() {
     const item = lastAssistant();
     if (!item) return { present: false, reply: "", thinking: "", item: null };
     const b = bodyOf(item);
-    return { present: true, reply: b ? textWithout(b, ".zs-chip").trim() : "", thinking: "", item };
+    const th = thinkingEl(item);
+    const thTxt = th ? (th.textContent || "").trim() : "";
+    return {
+      present: true,
+      reply: b ? textWithout(b, ".zs-chip").trim() : "",
+      thinking: thTxt,
+      item,
+    };
   }
 
   async function waitFor(pred, timeout) {
@@ -661,37 +842,71 @@ const ZSProvider = (() => {
     if (b) { try { b.click(); } catch {} }
   }
 
-  // ── Response mode (Instantané vs Réflexion) ─────────────────────────────────
+  // ── Response mode (Instantané vs Réflexion / Thinking) ───────────────────────
   // A fresh account defaults to "Instantané" (think_fast), which gives markedly
-  // worse replies; "Réflexion" (think_hard) reasons before answering. Meta REMEMBERS
-  // the last-used mode across chats, so we only need to flip it once when it is on
-  // Instantané - after that new chats open on Réflexion by themselves. The dropdown
-  // is a Radix menu that ignores a plain .click() (it opens on pointerdown), so we
-  // dispatch real pointer events to open it, then click the think_hard option.
+  // worse replies; "Réflexion" (think_hard / Thinking toggle) reasons before answering.
+  // We prefer thinking mode so the model follows instructions reliably.
   const modeBtn = () => document.querySelector(S.modeBtn);
   const isReflexion = () => {
+    // 1. Check modern "Thinking" toggle button in composer
+    const toggle = document.querySelector(S.thinkToggle) ||
+      [...document.querySelectorAll('button, [role="button"]')].find((b) =>
+        /thinking/i.test((b.textContent || "") + " " + (b.getAttribute("aria-label") || ""))
+      );
+    if (toggle) {
+      const pressed = toggle.getAttribute("aria-pressed") === "true" ||
+        toggle.getAttribute("aria-checked") === "true" ||
+        toggle.getAttribute("data-state") === "on" ||
+        toggle.getAttribute("data-state") === "checked" ||
+        [...toggle.classList].some((c) => /active|selected|checked|on/i.test(c));
+      if (pressed) return true;
+    }
+    // 2. Legacy Radix dropdown
     const b = modeBtn();
     return !!b && /r[ée]flexion|think.?hard/i.test((b.textContent || "") + (b.getAttribute("data-testid") || ""));
   };
   let _modeInFlight = false;
   async function ensureThinkMode() {
     if (_modeInFlight) return;
-    const b = modeBtn();
-    if (!b || isReflexion()) return; // absent or already Réflexion → nothing to do
+    if (isReflexion()) return; // absent or already in thinking mode
     _modeInFlight = true;
     try {
-      const fire = (el, t) =>
-        el.dispatchEvent(new PointerEvent(t, { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", button: 0 }));
-      fire(b, "pointerdown"); fire(b, "pointerup"); try { b.click(); } catch {}
-      const opened = await waitFor(() => !!document.querySelector(S.modeOptHard), 2000);
-      if (opened) {
-        const opt = document.querySelector(S.modeOptHard);
-        try { opt.click(); } catch {}
-        await waitFor(isReflexion, 2000);
+      // 1. Try modern toggle button first
+      const toggle = document.querySelector(S.thinkToggle) ||
+        [...document.querySelectorAll('button, [role="button"]')].find((b) =>
+          /thinking/i.test((b.textContent || "") + " " + (b.getAttribute("aria-label") || ""))
+        );
+      if (toggle) {
+        const fire = (el, t) => {
+          try {
+            el.dispatchEvent(new PointerEvent(t, { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", button: 0 }));
+          } catch {}
+        };
+        fire(toggle, "pointerdown");
+        fire(toggle, "pointerup");
+        try { toggle.click(); } catch {}
+        diag("meta.mode.toggle", { ok: true });
+        return;
       }
-      // Close the menu if it is still open (Radix closes on select, but be safe).
-      if (document.querySelector(S.modeOptHard)) {
-        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      // 2. Fall back to legacy Radix dropdown
+      const b = modeBtn();
+      if (b) {
+        const fire = (el, t) => {
+          try {
+            el.dispatchEvent(new PointerEvent(t, { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", button: 0 }));
+          } catch {}
+        };
+        fire(b, "pointerdown"); fire(b, "pointerup"); try { b.click(); } catch {}
+        const opened = await waitFor(() => !!document.querySelector(S.modeOptHard), 2000);
+        if (opened) {
+          const opt = document.querySelector(S.modeOptHard);
+          try { opt.click(); } catch {}
+          await waitFor(isReflexion, 2000);
+        }
+        // Close the menu if it is still open (Radix closes on select, but be safe).
+        if (document.querySelector(S.modeOptHard)) {
+          document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        }
       }
       diag("meta.mode.set", { reflexion: isReflexion() });
     } catch (e) {
@@ -817,10 +1032,11 @@ const ZSProvider = (() => {
   function findToolBlockSpot(item /*, chip */) {
     const b = bodyOf(item);
     if (!b) return null;
+    const th = thinkingEl(item);
     let hidAny = null;
     // 1. Code wrappers (JSON viewer or <pre>) carrying a command.
     b.querySelectorAll(S.codeWrap).forEach((cw) => {
-      if (cw.closest(".zs-chip")) return;
+      if (cw.closest(".zs-chip") || (th && th.contains(cw))) return;
       if (CMD_SHAPE.test(cw.textContent || "")) {
         cw.classList.add("zs-tool-hide");
         b.classList.add("zs-cmd-mask");
@@ -834,7 +1050,7 @@ const ZSProvider = (() => {
     // descendants and hide the TOPMOST matching block (document order puts
     // parents first; skip anything under an already-hidden ancestor).
     b.querySelectorAll("p, div").forEach((el) => {
-      if (el.closest(".zs-chip, .zs-tool-hide, " + S.codeWrap)) return;
+      if (el.closest(".zs-chip, .zs-tool-hide, " + S.codeWrap) || (th && th.contains(el))) return;
       if (el.querySelector(S.codeWrap)) return;
       const t = (el.textContent || "").trim();
       // A block that STARTS with the command JSON / marker is a command no
@@ -867,6 +1083,7 @@ const ZSProvider = (() => {
     // Turn elements are not virtualized away, so assistantCount() reliably
     // increases for every reply - the core's watcher uses this.
     reliableCounts: true,
+    thinkingSel: S.reasoning,
     init({ diag: d } = {}) { if (d) diag = d; },
     // turns
     allItems, isUserItem, isAssistantItem, itemText, classifyText,
