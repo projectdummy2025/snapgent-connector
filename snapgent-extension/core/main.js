@@ -35,8 +35,10 @@
   // ── Diagnostics ───────────────────────────────────────────────────────────
   // Persistent, lightweight breadcrumb log of the agentic loop's key decisions
   // (sends, response kinds, tool start/end, resumes, stops). Read back from the
-  // console (filter "[zs-diag]") or window.__zsDiag (also mirrored onto a hidden
-  // DOM node for a main-world inspector). Each entry carries a turn snapshot.
+  // console (filter "[zs-diag]") or, from the PAGE console, as
+  //   JSON.parse(document.getElementById("zs-diag-log").textContent)
+  // because content scripts run in an isolated world: window.__zsDiag set below
+  // is NOT visible to DevTools (it only helps other extension scripts).
   const ZS_DIAG_MAX = 300;
   const _diag = [];
   function diag(event, data) {
@@ -391,8 +393,43 @@
     A.sendToken = P.lastAssistantId ? P.lastAssistantId() : undefined;
   }
 
+  // ── Site-chrome error classification ─────────────────────────────────────
+  // Providers report whatever text the site shows in its alert chrome. That is
+  // NOT always a dead conversation: a leftover banner from an earlier turn, a
+  // transient toast ("copied", "link shared"), a busy notice, or a sign-in nag
+  // all used to be reported as "reached its context limit" - which sent the
+  // user chasing the wrong problem and aborted a bootstrap the site had
+  // actually accepted (visible live on Grok: the model wrote its list_commands
+  // block, yet Start reported a context limit and never ran it).
+  const normSiteMsg = (t) => String(t || "").replace(/\s+/g, " ").trim().toLowerCase();
+
+  // Text already on the page when we pressed send. Anything equal to it is a
+  // STALE surface, not this turn's failure.
+  let errorBaseline = "";
+  function captureErrorBaseline() {
+    try {
+      errorBaseline = normSiteMsg(P.scanError ? P.scanError() : "");
+    } catch {
+      errorBaseline = "";
+    }
+  }
+
+  function classifySiteError(text) {
+    const raw = String(text || "").trim();
+    if (!raw) return null;
+    if (P.isTooLongMsg && P.isTooLongMsg(raw)) return { kind: "context_limit", fatal: true };
+    if (/sign in|log in|logged out|session expired|disappeared|not available|input box/i.test(raw)) {
+      return { kind: "site_blocked", fatal: true };
+    }
+    // Busy / rate-limit notices and everything else are NOT terminal here: the
+    // turn may still complete, and a real failure ends as a normal reply.
+    if (P.isBusyMsg && P.isBusyMsg(raw)) return { kind: "site_busy", fatal: false };
+    return { kind: "site_notice", fatal: false };
+  }
+
   async function submitAndGetBase(text, images) {
     captureSendToken();
+    captureErrorBaseline(); // snapshot stale site banners before this turn exists
     diag("send", { text: String(text).slice(0, 60), busy: P.isBusyNow() });
     A.injecting = true;
     ui.inputCover(true);
@@ -514,6 +551,9 @@
     let lastActiveAt = Date.now();
     const STABLE_MS = T.STABLE_MS; // generating-flag stuck ON but text frozen → done
     let started = false, doneSince = 0, lastLimitScan = 0;
+    // Site-error tracking: a fatal message must PERSIST (~1.2s) before it ends
+    // the turn, and a surface that predates our send never counts at all.
+    let pendingError = "", pendingSince = 0, lastNotice = "";
     let lastText = null, lastChangeAt = Date.now(), genFalseSince = 0;
     // ── DIAG: finalisation-latency instrumentation (multi_edit "slow" probe) ──
     // genOffFirstAt: the FIRST moment gen went false after streaming began (does
@@ -682,8 +722,37 @@
 
       if (Date.now() - lastLimitScan > 1000) {
         lastLimitScan = Date.now();
-        const ctx = P.scanError();
-        if (ctx) return { kind: "context_limit", detail: ctx };
+        const ctx = P.scanError ? P.scanError() : null;
+        const cls = classifySiteError(ctx);
+        if (!cls) {
+          pendingError = ""; pendingSince = 0;
+        } else if (!cls.fatal || (cls.kind === "site_blocked" && (sawContent || gen))) {
+          // Not terminal: a busy/notice surface, or "composer missing" while a
+          // turn is genuinely live (the composer re-renders mid-stream). Log each
+          // distinct notice once and keep waiting.
+          const notice = normSiteMsg(ctx);
+          if (notice !== lastNotice) {
+            lastNotice = notice;
+            diag("errorSurface.ignored", { kind: cls.kind, text: String(ctx).slice(0, 240) });
+          }
+        } else {
+          const norm = normSiteMsg(ctx);
+          if (norm === errorBaseline) {
+            // Already on the page BEFORE we sent (leftover banner): never ours,
+            // even after the model starts answering next to it.
+            if (norm !== lastNotice) {
+              lastNotice = norm;
+              diag("errorSurface.stale", { kind: cls.kind, text: String(ctx).slice(0, 240) });
+            }
+          } else if (norm !== pendingError) {
+            pendingError = norm;
+            pendingSince = Date.now();
+            diag("errorSurface.pending", { kind: cls.kind, text: String(ctx).slice(0, 240) });
+          } else if (Date.now() - pendingSince >= 1200) {
+            diag("errorSurface", { kind: cls.kind, text: String(ctx).slice(0, 240) });
+            return { kind: cls.kind, detail: String(ctx).slice(0, 240) };
+          }
+        }
       }
 
       // Keep waiting while a tool command is still being streamed (opener written
@@ -1631,7 +1700,7 @@
     const MAX_TRUNC = 6;
     // Re-send the command list after this many successful tool calls. Kept high
     // so the reminder does not bloat the context too often.
-    const REMIND_TOOLS_EVERY = 20;
+    const REMIND_TOOLS_EVERY = 50; // raised from 20: re-typing the tool catalogue is expensive
     ui.showStop(true);
     P.setInputLock(true); // prevent user from typing while the agent is active
     ui.inputCover(true);  // keep the "Agent is working" cover up for the WHOLE loop
@@ -1682,6 +1751,13 @@
         if (res.kind === "context_limit") {
           ui.banner("limit", `${P.displayName} reached its context limit`,
             (res.detail || "") + " New chat.");
+          break;
+        }
+        if (res.kind === "site_blocked") {
+          // The site itself says the session is unusable (signed out, composer
+          // gone). Say exactly that instead of blaming the context window.
+          ui.banner("warn", `${P.displayName} is not usable right now`,
+            String(res.detail || "Reload the page and Start again."));
           break;
         }
         if (res.kind === "too_long") {
@@ -2387,7 +2463,7 @@
   // once the window has elapsed with nothing to piggyback on.
   const RESEND_SYS_EVERY = P.resendSystemEvery || 0;
   // Injected tool results get their own, larger budget (see sysResendDue).
-  const RESEND_SYS_EVERY_RESULTS = 12;
+  const RESEND_SYS_EVERY_RESULTS = 40; // raised from 12: each re-statement re-types the whole prompt
 
   // How much conversation has accumulated since the operating instructions were
   // last stated. PERSISTED per conversation, because both simpler designs failed
@@ -2673,8 +2749,14 @@
           truncated: "reply was cut off before the command finished",
           context_limit: "conversation hit the context limit",
           too_long: "the message was too long for the site",
+          site_blocked: "the site says the session is not usable (signed out or composer missing)",
         }[kind] || `unexpected reply kind "${kind}"`;
-        ui.banner("warn", "Start did not complete", why);
+        // Show the site's OWN words - a generic label here is what made a
+        // leftover banner look like a context limit. Folded into one line so the
+        // banner stays readable.
+        const detail = String(startRes.detail || "").trim();
+        const message = detail ? `${why} - site said: "${detail}"` : why;
+        ui.banner("warn", "Start did not complete", message);
         return; // do NOT mark the session ready - "Start" must stay available
       }
       A.started = true;
@@ -3610,6 +3692,11 @@
       `;
       document.documentElement.appendChild(root);
       bar = root.querySelector("#zs-bar");
+      // The bar is sometimes MOVED out of #zs-root (in-flow mount into the site's
+      // composer). Mark it so providers can still tell our UI from the site's
+      // chrome - otherwise our "■ Stop" button is scanned as the site's own and
+      // isHardGenerating()/scanError() read our UI as page state.
+      try { bar.setAttribute("data-zs-ui", "1"); } catch {}
       stateEl = root.querySelector("#zs-state");
       actionBtn = root.querySelector("#zs-action");
       stopBtn = root.querySelector("#zs-stop");
@@ -4848,15 +4935,25 @@
         if (!r.width) { bar.style.display = "none"; clearAnchorPad(); if (menuEl) menuEl.hidden = true; return; }
         bar.style.display = "flex";
         const bh = bar.offsetHeight || 34;
-        if (anchorPadEl && anchorPadEl !== anchorEl) clearAnchorPad();
-        anchorPadEl = anchorEl;
-        anchorEl.style.paddingTop = (bh + 6) + "px"; // reserve the strip the bar sits in (+gap)
+        // Providers whose composer wraps the editor in an overflow:clip/fixed-height
+        // subtree (Grok) cannot reserve a strip with paddingTop - the bar would sit
+        // inside the composer and cover the placeholder. They opt into "above":
+        // float the bar just over the anchor instead, no padding at all.
+        const above = P.barPlacement === "above";
+        if (above) {
+          clearAnchorPad();
+        } else {
+          if (anchorPadEl && anchorPadEl !== anchorEl) clearAnchorPad();
+          anchorPadEl = anchorEl;
+          anchorEl.style.paddingTop = (bh + 6) + "px"; // reserve the strip the bar sits in (+gap)
+        }
+        const barTop = above ? Math.max(4, Math.round(r.top - bh - 6)) : Math.round(r.top);
         bar.style.left = Math.round(r.left) + "px";
-        bar.style.top = Math.round(r.top) + "px";
+        bar.style.top = barTop + "px";
         bar.style.width = Math.round(r.width) + "px";
         if (menuEl && !menuEl.hidden) {
           bar.classList.remove("zs-bar-inline"); // ensure fixed geometry for menu math
-          positionMenu({ left: r.left, right: r.left + r.width, top: r.top, bottom: r.top + (bar.offsetHeight || 34) });
+          positionMenu({ left: r.left, right: r.left + r.width, top: barTop, bottom: barTop + (bar.offsetHeight || 34) });
         }
         return;
       }

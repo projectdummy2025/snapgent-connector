@@ -368,44 +368,17 @@ const ZSProvider = (() => {
   }
 
   function enforceComposer(reason) {
-    // We only DRIVE the composer when given a reason (i.e. at session startup).
-    // Per-sweep calls pass no reason and are READ-ONLY: that leaves the user free
-    // to switch the model tab afterwards (e.g. Expert → Instant to turn thinking
-    // off) without snapgentV3 reverting their choice every frame.
-    if (!reason) return composerModeState();
+    // Global policy: snapgentV3 NEVER enables a thinking/reasoning mode. On
+    // DeepSeek that means neither the Expert tab nor a legacy DeepThink toggle
+    // is clicked - the user's Instant / Expert / Vision choice is respected.
+    // This function is READ-ONLY for model/thinking state even at startup;
+    // Search (not a thinking mode) is the only thing still switched off because
+    // it derails the agent.
     try {
-      // Pick the most powerful model for the agent: Expert (deep reasoning). In
-      // the current DeepSeek V4 UI, Expert IS the thinking model; the three tabs
-      // are Instant / Expert / Vision and there is no separate DeepThink toggle.
-      // EXCEPTION: if the user deliberately chose the Vision tab, RESPECT it (don't
-      // force Expert back) - that's the only way to feed DeepSeek images, and
-      // supportsVision then flips true so screen_capture is allowed for that turn.
-      // SAME for the Instant tab: it is a legitimate choice (much faster, no
-      // reasoning pass) and forcing Expert over it made Instant impossible to use
-      // with the agent at all - the ready gate below only ever accepted
-      // Expert/Vision, so Start just span. Instant carries NO image support, like
-      // Expert: supportsVision reads the Vision tab only, so it stays false and
-      // screen_capture keeps being refused.
-      if (!isVisionSelected() && !radioOn(findInstantRadio())) {
-        const expert = findExpertRadio();
-        if (expert && expert.getAttribute("aria-checked") !== "true") {
-          try { expert.click(); } catch (e) { diag("mode_fallback", { reason, target: "expert", error: String(e && e.message || e) }); }
-        }
-      }
-
-      // Legacy DeepSeek UI only: if a separate DeepThink toggle still exists, turn
-      // it ON once. We do NOT hide it anymore, so thinking stays user-toggleable.
-      const deepThink = findToggleBy(RE.deepThink);
-      if (deepThink && isPressedOff(deepThink)) {
-        try { deepThink.click(); } catch (e) { diag("mode_fallback", { reason, target: "deepThink", error: String(e && e.message || e) }); }
-      }
-
-      // Search must be off (it derails the agent). Best-effort; absent in Expert.
       const search = findToggleBy(RE.searchMode);
-      if (search && isPressedOn(search)) {
+      if (reason && search && isPressedOn(search)) {
         try { search.click(); } catch (e) { diag("mode_fallback", { reason, target: "search", error: String(e && e.message || e) }); }
       }
-
       const state = composerModeState();
       diag("mode_enforce", { reason, ...state });
       return state;
@@ -421,20 +394,17 @@ const ZSProvider = (() => {
     let state = composerModeState();
     for (let i = 0; i < 12; i++) {
       state = enforceComposer(reason);
-      // Ready as soon as an agent-usable model is on (Expert, or Vision/Instant if
-      // the user chose one) and Search is off. DeepThink is only required if a
-      // legacy toggle is actually present (V4 has none).
-      const anyModel = state.expertOn || state.visionOn || state.instantOn ||
-        (!state.expertFound && !state.visionFound && !state.instantFound);
-      if (anyModel && state.searchOff && (state.deepThinkOn || !state.deepThinkFound)) break;
+      // Ready depends only on Search being off: the model / thinking mode is
+      // entirely the user's choice, never something snapgentV3 switches on.
+      if (state.searchOff) break;
       await sleep(120);
     }
     state = composerModeState();
-    // Unified model (2026-09): no model tabs exist, so there is nothing to pick -
-    // ready once Search is off.
+    // Ready depends only on Search being off - the model / thinking mode is
+    // always the user's choice, never something snapgentV3 switches on.
     const unified = !state.expertFound && !state.visionFound && !state.instantFound;
     diag("mode_ready", { reason, unified, ...state });
-    return { ...state, unified, ready: state.expertOn || state.visionOn || state.instantOn || (unified && state.searchOff) };
+    return { ...state, unified, ready: state.searchOff };
   }
 
   // DeepSeek's footer button doubles as SEND (an upward arrow) and STOP (a

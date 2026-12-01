@@ -843,9 +843,10 @@ const ZSProvider = (() => {
   }
 
   // ── Response mode (Instantané vs Réflexion / Thinking) ───────────────────────
-  // A fresh account defaults to "Instantané" (think_fast), which gives markedly
-  // worse replies; "Réflexion" (think_hard / Thinking toggle) reasons before answering.
-  // We prefer thinking mode so the model follows instructions reliably.
+  // The user owns this choice. snapgentV3 NEVER flips the Thinking/Réflexion
+  // toggle: reasoning mode stays exactly as the user set it. This is the global
+  // policy for every provider. The mode helpers below are kept for reference but
+  // are deliberately NOT called from anywhere - do not re-enable them.
   const modeBtn = () => document.querySelector(S.modeBtn);
   const isReflexion = () => {
     // 1. Check modern "Thinking" toggle button in composer
@@ -938,9 +939,7 @@ const ZSProvider = (() => {
 
   async function ensureComposerReady(reason) {
     dismissDiscardPrompt();
-    // Force Réflexion before the session runs (Instantané is much weaker). Fire and
-    // forget - readiness never blocks on it (the mode flip is best-effort).
-    ensureThinkMode();
+    // Never force Réflexion/Thinking - respect whatever the user picked.
     diag("mode_ready", { reason, provider: "meta", ready: !!getEditor() });
     return { ready: !!getEditor() };
   }

@@ -83,7 +83,7 @@ function check(cond, label, actual) {
 const coreZS = loadCoreZS();
 const gem = loadGeminiProvider();
 
-check(gem.resendSystemEvery === 6, "Gemini enables resendSystemEvery: 6", gem.resendSystemEvery);
+check(gem.resendSystemEvery === 20, "Gemini enables resendSystemEvery: 20 (token-saving default)", gem.resendSystemEvery);
 check(typeof gem.sendCharBudget === "number" && gem.sendCharBudget > 0,
   "Gemini sets positive sendCharBudget", gem.sendCharBudget);
 

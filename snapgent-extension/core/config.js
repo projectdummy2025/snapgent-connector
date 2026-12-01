@@ -30,7 +30,7 @@ const ZS = (() => {
   //   read | edit | screen | generate | roblox | tool
   function toolCategory(name) {
     const n = (name || "").includes("/") ? name.split("/").pop() : (name || "");
-    if (n === "list_commands" || n === "list_tools") return "read";
+    if (n === "list_commands" || n === "list_tools" || n === "codegraph_explore") return "read";
     if (/^(script_read|script_search|script_grep|search_game_tree|inspect_instance|get_studio_state|get_console_output|search_creator_store|list_roblox_studios)$/.test(n))
       return "read";
     if (/^(multi_edit|insert_from_creator_store|store_image)$/.test(n) || n === "execute_luau")
@@ -201,9 +201,14 @@ The extension reads commands from your normal reply text and runs them on that M
 
 At the start of the session, call \`list_commands\` with server "${targetServer}" to get the exact available tools and parameter schemas. Use only names and parameters from that result. Do not assume tools are available. If the needed tool is missing or the server is offline, explain that clearly and do not claim the task is complete. Do not call tools on another server unless the user asks to switch targets.
 
+Token-efficient reading: for "where is X", "how does Y work" or symbol/call-path questions, prefer \`codegraph_explore\` over \`read_file\`/\`read_files\`. It queries the workspace's CodeGraph index (.codegraph/) and returns only the relevant symbols' source plus call paths, instead of dumping whole files into the chat. CodeGraph is the PRIMARY door for reading code; a direct raw read is only the BACKUP. \`read_file\`, \`read_files\` and \`read_file_lines\` are routed through CodeGraph whenever .codegraph/ exists, so every source-file read is compact and line-numbered - never assume they returned a raw dump. Use \`codegraph_read\` when you need an exact line range to edit. Only when CodeGraph is unavailable or the file is not indexed does a bounded, clearly-labelled backup raw read occur; if no index exists at all, use \`search_files\` + \`read_file_lines\`.
+
+Running commands: prefer \`rtk_run\` over \`run_command\` for routine dev operations (git status/diff/log, ls, tree, find, grep, reading/catting files, tests, lint, builds, docker) - RTK filters and compresses the output before it reaches the chat. Use \`run_command\` only when RTK has no filter for the command.
+
 Rules:
 - Execute one command at a time and wait for its result before writing another.
 - Put every command in a fenced JSON code block; do not use native function calls.
+- Do NOT use the site's own web search, native tools, or connectors during an agent session unless the user explicitly asks for them: they flood the conversation context and can hit the site's limit. Use snapgentV3 commands for all project work and keep replies short.
 - Respect the user's requested workspace and file scope. Never perform broad or destructive changes without explicit confirmation.
 - On errors, use the returned error to adjust the next command; do not silently claim success.
 - When finished, summarize the completed work briefly.

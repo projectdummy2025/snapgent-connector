@@ -27,7 +27,7 @@ const ZSProvider = (() => {
     RESPONSE_TIMEOUT_MS: 300000,
   };
   const visible = (el) => !!el && el.isConnected && el.getClientRects().length > 0;
-  const excluded = (el) => !el.closest("#zs-root");
+  const excluded = (el) => !el.closest("#zs-root,#zs-bar");
   const isUserItem = (item) => !!item && item.matches(S.user);
   const isAssistantItem = (item) => !!item && item.matches(S.assistant);
   const allItems = () => [...document.querySelectorAll(`${S.user},${S.assistant}`)]
@@ -58,6 +58,15 @@ const ZSProvider = (() => {
     return editor && (editor.closest("form") || editor.parentElement);
   };
   const barAnchor = () => composerFrame();
+  // In-flow mount is the reliable fix here: the composer has fixed-height,
+  // overflow:clip wrappers (padding cannot reserve a strip) AND a suggestion-chip
+  // row directly above it (floating "above" covers those chips). Inserting the
+  // bar as a real row right before the form avoids both overlaps.
+  function barMount() {
+    const frame = composerFrame();
+    const parent = frame && frame.parentElement;
+    return (parent && parent.isConnected) ? { parent, before: frame } : null;
+  }
 
   function textWithout(root, excludeSel) {
     if (!root) return "";
@@ -213,6 +222,7 @@ const ZSProvider = (() => {
     const editor = getEditor();
     if (!editor) throw new Error("Grok input box not found");
     const beforeUsers = userCount();
+    const beforeAssistants = assistantCount();
     writeText(editor, text);
     const ready = await waitFor(() => {
       const button = sendButton();
@@ -222,10 +232,43 @@ const ZSProvider = (() => {
     if (!ready || !button || button.disabled || button.getAttribute("aria-disabled") === "true") {
       throw new Error("Grok send button did not become available");
     }
-    button.click();
-    const sent = await waitFor(() =>
-      editorText().trim() === "" || userCount() > beforeUsers || isHardGenerating(),
-    5000);
+    const confirm = () => {
+      const now = editorText().trim();
+      if (!now) return true;
+      if (now.length < text.trim().length / 5) return true; // cleared with residue
+      if (userCount() > beforeUsers) return true;
+      if (assistantCount() > beforeAssistants) return true;
+      return isHardGenerating();
+    };
+    // Grok reacts to pointer events, not only to a synthetic click() - same
+    // pattern as Gemini/Meta. Dispatch the full sequence on the FRESH button.
+    const fire = (el) => {
+      const opts = { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", button: 0 };
+      try {
+        el.dispatchEvent(new PointerEvent("pointerdown", opts));
+        el.dispatchEvent(new PointerEvent("pointerup", opts));
+      } catch {}
+      try { el.click(); } catch {}
+    };
+    fire(sendButton() || button);
+    let sent = await waitFor(confirm, 6000);
+    // Only retry if OUR text is still in the composer: if the composer changed
+    // or cleared, the first click DID land and a second send would duplicate it.
+    if (!sent && editorText().trim() === text.trim()) {
+      const ed = getEditor();
+      if (ed) {
+        const o = { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true };
+        try {
+          ed.dispatchEvent(new KeyboardEvent("keydown", o));
+          ed.dispatchEvent(new KeyboardEvent("keyup", o));
+        } catch {}
+      }
+      sent = await waitFor(confirm, 9000);
+    }
+    diag("grok.sendResult", {
+      sent, textLen: text.length, composerLen: editorText().trim().length,
+      userDelta: userCount() - beforeUsers, assistantDelta: assistantCount() - beforeAssistants,
+    });
     if (!sent) throw new Error("Grok did not confirm the message was sent");
   }
   function stopGeneration() {
@@ -239,19 +282,32 @@ const ZSProvider = (() => {
     return { ready };
   }
 
+  // A site alert only counts if it NAMES a failure. The previous version returned
+  // ANY visible alert/toast text at all, so a leftover or unrelated banner was
+  // reported to the core as "context limit" and killed a bootstrap that Grok had
+  // actually accepted (it had already written the list_commands block).
+  const RE = {
+    limit: /context.{0,20}limit|conversation.{0,30}(too long|limit)|message.{0,20}too long|maximum context|token limit|too many tokens|limit reached|out of tokens|quota/i,
+    busy: /try again later|temporarily unavailable|rate limit|too many requests|server (?:is )?busy|overloaded|at capacity/i,
+    auth: /sign in|log in|logged out|session expired/i,
+  };
+  const looksLikeError = (text) => RE.limit.test(text) || RE.busy.test(text) || RE.auth.test(text);
+
   function scanError() {
     for (const el of document.querySelectorAll(S.errors)) {
-      if (!visible(el) || !excluded(el) || el.closest(`${S.user},${S.assistant}`)) continue;
+      if (!visible(el) || !excluded(el)) continue;
+      if (el.closest(`${S.user},${S.assistant}`)) continue; // model content, not chrome
+      if (el.closest("form")) continue; // composer chrome (hints, counters), not a failure
       const text = (el.innerText || el.textContent || "").trim();
-      if (text.length > 8 && text.length < 600) return text.slice(0, 240);
+      if (text.length > 8 && text.length < 600 && looksLikeError(text)) return text.slice(0, 240);
     }
     if (getEditor() && document.querySelector('a[href*="/sign-in"],a[href*="/sign-up"]')) {
       return "Sign in to Grok to use Grok chat.";
     }
     return getEditor() ? null : "The Grok input box is not available.";
   }
-  const isTooLongMsg = (text) => /conversation.{0,30}(too long|limit)|context.{0,20}limit/i.test(text);
-  const isBusyMsg = (text) => /try again later|temporarily unavailable|rate limit|too many requests/i.test(text);
+  const isTooLongMsg = (text) => /conversation.{0,30}(too long|limit)|context.{0,20}limit|message.{0,20}too long|maximum context|quota|usage limit|limit reached/i.test(text);
+  const isBusyMsg = (text) => RE.busy.test(text);
   const turnHalted = () => false;
   const findContinueBtn = () => null;
   const clickContinueBtn = () => false;
@@ -314,7 +370,7 @@ const ZSProvider = (() => {
     allItems, isUserItem, isAssistantItem, itemText, classifyText,
     assistantCount, userCount, lastAssistant, lastAssistantId, readAssistant,
     streamLen, snapshot,
-    getEditor, editorText, chatIsEmpty, isFreshChat, composerFrame, barAnchor,
+    getEditor, editorText, chatIsEmpty, isFreshChat, composerFrame, barAnchor, barMount,
     setInputLock, typeAndSend, stopGeneration,
     isGenerating, isBusyNow, isHardGenerating,
     enforceComposer, ensureComposerReady,

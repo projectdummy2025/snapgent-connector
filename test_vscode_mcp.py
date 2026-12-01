@@ -17,11 +17,15 @@ class VscodeMcpTests(unittest.TestCase):
         self.addCleanup(self.root_patch.stop)
         self.addCleanup(self.temp.cleanup)
 
-    def test_catalog_has_28_unique_tools(self):
+    def test_catalog_has_unique_tools(self):
         names = [tool["name"] for tool in vscode_mcp.TOOLS]
-        self.assertEqual(len(names), 28)
-        self.assertEqual(len(set(names)), 28)
+        self.assertEqual(len(names), 31)
+        self.assertEqual(len(set(names)), 31)
         for name in ("delete_file", "apply_patch", "git_add", "git_commit"):
+            self.assertIn(name, names)
+        # Token-saving tools: CodeGraph is the primary read path (raw reads are
+        # the backup) and RTK filters noisy shell output.
+        for name in ("codegraph_explore", "codegraph_read", "rtk_run"):
             self.assertIn(name, names)
 
     def test_delete_file_refuses_unsafe_targets(self):

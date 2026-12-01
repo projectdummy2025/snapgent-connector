@@ -823,7 +823,7 @@ const ZSProvider = (() => {
     // Re-state the snapgentV3 system prompt periodically (same cadence as
     // ChatGPT) so long Gemini sessions do not drift back to plain text or
     // Gemini's native tool syntax.
-    resendSystemEvery: 6,
+    resendSystemEvery: 20, // raised from 6 to save tokens on long sessions
     sendCharBudget: SEND_MAX_CHARS - 4000,
   };
 })();

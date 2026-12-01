@@ -1147,7 +1147,7 @@ const ZSProvider = (() => {
     // extension executes this" part, then refuses to call commands at all. No
     // other provider has shown this, so no other provider sets these - they
     // stay on the single bootstrap prompt.
-    resendSystemEvery: 6,   // user turns between re-statements
+    resendSystemEvery: 20,  // user turns between re-statements (raised to save tokens)
     // Ceiling for "result + system-prompt rider". Measured against the real cap
     // (SEND_HARD_CAP) rather than our 120k perf cap: the rider is added AFTER
     // truncateForSend, so budgeting at 120k would needlessly defer the rider for

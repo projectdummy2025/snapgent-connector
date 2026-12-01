@@ -3,6 +3,7 @@ import fnmatch
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -22,6 +23,13 @@ IGNORED_DIRECTORIES = {
 }
 MAX_RESULTS = 500
 MAX_FILE_CHARS = 200_000
+# CodeGraph answers are already compact (relevant symbols + source + call paths),
+# but still bounded so a broad query cannot flood the web chat context.
+CODEGRAPH_MAX_CHARS = 16_000
+CODEGRAPH_TIMEOUT_S = 45
+# RTK (Rust Token Killer) filters dev-command output before it reaches the chat.
+RTK_MAX_CHARS = 12_000
+RTK_TIMEOUT_S = 45
 SAFE_PROJECT_SCRIPTS = {"build", "check", "format", "lint", "test", "typecheck"}
 
 
@@ -353,6 +361,124 @@ def get_file_outline(path: str) -> List[Dict[str, Any]]:
     return result[:MAX_RESULTS]
 
 
+def codegraph_explore(query: str, max_files: int = 3, max_chars: int = CODEGRAPH_MAX_CHARS) -> str:
+    """Answer 'where is X / how does Y work' from the project's CodeGraph index.
+
+    Returns the relevant symbols' verbatim source plus their call paths, instead
+    of dumping whole files into the chat. The index lives in <workspace>/.codegraph.
+    """
+    root = get_root()
+    if not (root / ".codegraph").is_dir():
+        return (
+            "CodeGraph index not found in this workspace (no .codegraph/ directory). "
+            "Run `codegraph init` in the project folder first, or use read_file_lines "
+            "for a bounded read."
+        )
+    exe = shutil.which("codegraph")
+    if not exe:
+        return (
+            "CodeGraph CLI not found on PATH. Install it, or use read_file_lines "
+            "for a bounded read."
+        )
+    q = str(query or "").strip()
+    if not q:
+        raise ValueError("query is required (symbol names or a short question)")
+    q = q[:400]
+    files = max(1, min(int(max_files or 3), 8))
+    command = [exe, "--no-color", "explore", q, "-p", str(root), "--max-files", str(files)]
+    try:
+        output = _run_process(command, root, timeout=CODEGRAPH_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return f"CodeGraph explore timed out after {CODEGRAPH_TIMEOUT_S}s. Narrow the query."
+    cap = max(1000, min(int(max_chars or CODEGRAPH_MAX_CHARS), 40_000))
+    if len(output) > cap:
+        return output[:cap] + "\n[truncated]"
+    return output
+
+
+def rtk_run(command: str, args: Optional[List[str]] = None) -> str:
+    """Run a dev command through RTK's token-optimised filter.
+
+    `rtk rewrite` is the single source of truth for the equivalent filtered
+    command (git -> rtk git, cat -> rtk read, pytest -> rtk pytest, ...). If RTK
+    has no filter for the command, the raw command is run unfiltered but still
+    bounded, and the reply says so.
+    """
+    raw = str(command or "").strip()
+    if not raw:
+        raise ValueError("Command cannot be empty.")
+    root = get_root()
+    rtk = shutil.which("rtk")
+    if not rtk:
+        return "RTK CLI not found on PATH. Use run_command for this command instead."
+
+    extra = [str(a) for a in (args or [])]
+    rewritten = ""
+    try:
+        result = subprocess.run(
+            [rtk, "rewrite", raw],
+            cwd=str(root), capture_output=True, text=True,
+            encoding="utf-8", errors="replace", timeout=10, check=False,
+        )
+        rewritten = (result.stdout or "").strip().splitlines()
+        rewritten = rewritten[0].strip() if rewritten else ""
+    except (OSError, subprocess.TimeoutExpired):
+        rewritten = ""
+
+    filtered = bool(rewritten)
+    parts = shlex.split(rewritten if rewritten else raw) + extra
+    if not parts:
+        raise ValueError("Command could not be parsed.")
+    if parts[0] == "rtk":
+        parts[0] = rtk  # resolve the real binary, not just the PATH name
+    try:
+        output = _run_process(parts, root, timeout=RTK_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return f"Command timed out after {RTK_TIMEOUT_S}s. Narrow it down."
+    cap = RTK_MAX_CHARS
+    body = output[:cap] + ("\n[truncated]" if len(output) > cap else "")
+    if not filtered:
+        body += "\n(note: RTK has no filter for this command; output is unfiltered)"
+    return body
+
+
+def codegraph_read(path: str, offset: int = 1, limit: int = 200) -> str:
+    """Read a workspace file. CodeGraph is the PRIMARY door; raw read is BACKUP.
+
+    CodeGraph's file mode returns the verbatim, line-numbered source plus its
+    symbol/dependency summary - the same compact shape as `codegraph_explore`.
+    The raw path is taken ONLY when CodeGraph cannot answer (no index, CLI
+    missing, file not indexed, or an error). It is bounded and explicitly
+    labelled so the model knows it is on the fallback path.
+    """
+    root = get_root()
+    target = normalize_target(path, root)
+    if not target.exists():
+        raise FileNotFoundError(f"File not found: {path}")
+    if not target.is_file():
+        raise ValueError(f"Not a file: {path}")
+    start = max(1, int(offset or 1))
+    count = max(1, min(int(limit or 200), 5000))
+    indexed = (root / ".codegraph").is_dir()
+    exe = shutil.which("codegraph") if indexed else None
+    if exe:
+        command = [
+            exe, "--no-color", "node", "-f", _relative(target, root),
+            "--offset", str(start), "--limit", str(count), "-p", str(root),
+        ]
+        try:
+            output = _run_process(command, root, timeout=CODEGRAPH_TIMEOUT_S)
+            if "No indexed file matches" not in output:
+                return output[:CODEGRAPH_MAX_CHARS]
+        except (RuntimeError, subprocess.TimeoutExpired, OSError):
+            pass  # fall through to the bounded raw read
+    lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
+    body = "\n".join(
+        f"{number}\t{line}" for number, line in enumerate(lines[start - 1:start - 1 + count], start=start)
+    )
+    return f"**{_relative(target, root)}** — BACKUP raw read (CodeGraph unavailable or file not indexed)\n{body}"[:CODEGRAPH_MAX_CHARS]
+
+
 def create_file(path: str, content: str = "") -> str:
     root = get_root()
     target = normalize_target(path, root)
@@ -582,6 +708,9 @@ TOOLS = [
     _tool("read_file_lines", "Read a bounded line range from a workspace file.", {"path": STR, "start_line": {"type": "integer", "minimum": 1}, "end_line": {"type": "integer", "minimum": 1}}, ["path"]),
     _tool("get_file_info", "Get size, type, extension, and modification time for a workspace path.", {"path": STR}, ["path"]),
     _tool("get_file_outline", "List class and function declarations from a source file.", {"path": STR}, ["path"]),
+    _tool("codegraph_explore", "Token-efficient codebase reading via the workspace's CodeGraph index (.codegraph/). Pass symbol names or a short question; returns the relevant symbols' verbatim source plus call paths. Prefer this over read_file/read_files for 'where is X' and 'how does Y work' questions. Returns a clear message if no index exists.", {"query": STR, "max_files": {"type": "integer", "minimum": 1, "maximum": 8}, "max_chars": {"type": "integer", "minimum": 1000, "maximum": 40000}}, ["query"]),
+    _tool("rtk_run", "Run a dev command through RTK (Rust Token Killer) so its output is filtered before reaching the chat: git, ls, tree, find, grep, read/cat, pytest, test, lint, build, docker, etc. Prefer this over run_command for routine dev operations. Falls back to the raw command (bounded) when RTK has no filter.", {"command": STR, "args": {"type": "array", "items": STR}}, ["command"]),
+    _tool("codegraph_read", "Read a workspace file through CodeGraph (verbatim source with line numbers + symbol/dependency summary). When .codegraph/ exists this is the mandatory file-reading path; unindexed configs/docs fall back to a bounded raw read.", {"path": STR, "offset": {"type": "integer", "minimum": 1}, "limit": {"type": "integer", "minimum": 1, "maximum": 5000}}, ["path"]),
     _tool("create_file", "Create a new file without overwriting an existing file.", {"path": STR, "content": STR}, ["path"]),
     _tool("write_file", "Write or replace a UTF-8 text file inside the workspace.", {"path": STR, "content": STR}, ["path", "content"]),
     _tool("edit_file", "Replace an exact text snippet; by default the snippet must be unique.", {"path": STR, "old_text": STR, "new_text": STR, "replace_all": {"type": "boolean"}}, ["path", "old_text", "new_text"]),
@@ -610,11 +739,26 @@ def tool_dispatch(name: str, args: Dict[str, Any]) -> Any:
         "list_tree": lambda: list_tree(args.get("path", "."), args.get("max_depth", 3)),
         "find_files": lambda: find_files(args.get("path", "."), args.get("pattern", "*")),
         "search_files": lambda: search_files(args["path"], args["query"], args.get("file_pattern", "*"), args.get("case_sensitive", False)),
-        "read_file": lambda: read_file(args["path"]),
-        "read_files": lambda: read_files(args["paths"]),
-        "read_file_lines": lambda: read_file_lines(args["path"], args.get("start_line", 1), args.get("end_line", 200)),
+        # All source-file reads go through CodeGraph when an index exists. The raw
+        # helpers stay available internally (get_file_outline, apply_patch, ...).
+        "read_file": lambda: codegraph_read(args["path"], 1, 5000),
+        "read_files": lambda: "\n\n".join(
+            f"--- {path} ---\n{codegraph_read(path, 1, 1000)}"
+            for path in args["paths"][:50]
+        ),
+        "read_file_lines": lambda: codegraph_read(
+            args["path"], args.get("start_line", 1),
+            int(args.get("end_line", 200)) - int(args.get("start_line", 1)) + 1,
+        ),
         "get_file_info": lambda: get_file_info(args["path"]),
         "get_file_outline": lambda: get_file_outline(args["path"]),
+        "codegraph_explore": lambda: codegraph_explore(
+            args["query"], args.get("max_files", 3), args.get("max_chars", CODEGRAPH_MAX_CHARS)
+        ),
+        "rtk_run": lambda: rtk_run(args["command"], args.get("args", [])),
+        "codegraph_read": lambda: codegraph_read(
+            args["path"], args.get("offset", 1), args.get("limit", 200)
+        ),
         "create_file": lambda: create_file(args["path"], args.get("content", "")),
         "write_file": lambda: write_file(args["path"], args["content"]),
         "edit_file": lambda: edit_file(args["path"], args["old_text"], args["new_text"], args.get("replace_all", False)),
