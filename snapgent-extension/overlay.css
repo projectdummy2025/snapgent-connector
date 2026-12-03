@@ -1513,5 +1513,5 @@ html.zs-site-gemini .model-response-text > .zs-chip {
 /* DeepSeek: remove user-bubble left padding/margin when collapsed to a chip */
 html.zs-site-deepseek .zs-hidden:has(.zs-chip) {
   padding-left: 0 !important;
-  margin-left: 0 !important;
+  margin-left: -16px !important;
 }
