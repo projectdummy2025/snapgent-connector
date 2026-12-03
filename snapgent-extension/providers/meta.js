@@ -114,7 +114,7 @@ const ZSProvider = (() => {
   // Meta streams with a hard stop-button signal for the WHOLE generation (incl.
   // the "Réflexion" reasoning phase), so idle windows can be tight (like Gemini).
   const timings = {
-    GEN_IDLE_MS: 1500,
+    GEN_IDLE_MS: 3500,
     REASON_IDLE_MS: 12000,
     WARMUP_MS: 45000,
     REASON_NOREPLY_MS: 90000,
