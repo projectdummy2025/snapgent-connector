@@ -1509,3 +1509,9 @@ html.zs-site-gemini model-response > .zs-chip,
 html.zs-site-gemini .model-response-text > .zs-chip {
   margin-left: max(0px, calc(50% - 335px)) !important;
 }
+
+/* DeepSeek: remove user-bubble left padding/margin when collapsed to a chip */
+html.zs-site-deepseek .zs-hidden:has(.zs-chip) {
+  padding-left: 0 !important;
+  margin-left: 0 !important;
+}
