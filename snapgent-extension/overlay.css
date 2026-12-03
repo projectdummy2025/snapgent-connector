@@ -1041,7 +1041,21 @@ html.zs-light.zs-site-chatgpt [class*="group/user-message"] [class*="bg-token"]:
 /* state themes (override category background, keep accent stripe) */
 .zs-chip.done   { --cat: #5cbf9a; }
 .zs-chip.err    { --cat: #ef6b6b; border-color: rgba(239, 68, 68, 0.38); color: #f0b8b8; }
-.zs-chip.result { --cat: #eab308; color: #ece6cf; }
+/* An injected result is the OUTPUT of the call card directly above it, never a
+   second execution of the same tool - the old wording (bold tool name again)
+   is what made the column read as "the tool ran twice" (reported 2026-12). So
+   it sits indented under its call, one step smaller and dimmer, with a quieter
+   border: the pair scans as called → produced. ChatGPT re-themes this chip as
+   its right-aligned user bubble further down, and its more specific selectors
+   win over everything here. */
+.zs-chip.result {
+  --cat: #eab308;
+  color: #ece6cf;
+  margin-left: 18px;
+  font-size: 12.5px;
+  opacity: 0.88;
+  border-color: rgba(234, 179, 8, 0.2);
+}
 .zs-chip.sys    { --cat: #eab308; color: #ece6cf; }
 /* Orphaned command we won't execute (e.g. reload left it un-run): neutral grey,
    never a green ✓ that would imply the tool succeeded. */

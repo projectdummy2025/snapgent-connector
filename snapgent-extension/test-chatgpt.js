@@ -905,7 +905,10 @@ ok("mobile textarea text can be read", P.editorText() === "");
 // ── Reopening an adopted conversation must still count as a snapgentV3 session.
 // Measured live 2026-11-20 (Chrome 157, chatgpt.com): ChatGPT's turn container
 // glues its chip label into the same textContent, so the caption arrives as
-// "list_commands · resultOutput of 'list_commands': …". domHasZsSignal() matched
+// "<chip label>Output of 'list_commands': …" (the label itself has since been
+// reworded to "↳ result" + a "list_dir → Gemini" detail - 2026-12 - which only
+// changes the glued PREFIX, never the caption the matcher needs).
+// domHasZsSignal() matched
 // the caption only at a line start, so every OLD snapgent chat read as
 // "No agent. Open a new chat." and the bar offered no way back in - while the
 // very same chat was startable again only by opening a fresh one and losing it.
@@ -923,6 +926,8 @@ ok("mobile textarea text can be read", P.editorText() === "");
     try { return new Function("ZS", "return (" + fnSrc + ");")(ZS)(t); } catch (e) { return null; }
   };
   ok("the chip label glued to the caption still marks a session",
+    call("↳ resultlist_commands → GeminiOutput of 'list_commands': vscode commands (28):") === true);
+  ok("the older glued label shape is still recognised",
     call("list_commands · resultOutput of 'list_commands': vscode commands (28):") === true);
   ok("the classic line-start caption still marks a session",
     call("Output of 'run_command': ok") === true);

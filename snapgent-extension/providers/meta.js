@@ -172,7 +172,7 @@ const ZSProvider = (() => {
   // Use textContent, NOT innerText: the core hides a whole injected turn (the
   // bootstrap system prompt and every "Output of '…'" result) with display:none,
   // and innerText returns "" for a display:none node - which dropped those turns
-  // from allItems() so classify() never built their sys / "· result" chips (the
+  // from allItems() so classify() never built their sys / "↳ result" chips (the
   // result box rendered as literally nothing). textContent ignores CSS, so the
   // hidden turns stay enumerated and get decorated.
   function isTurnChild(c) {

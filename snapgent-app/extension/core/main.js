@@ -2642,10 +2642,20 @@
         // above AND its next call get the "screen" chip even with no loop running.
         const hasImg = !isErr && IMAGE_FEEDBACK_RE.test(txt);
         if (hasImg && m) rememberImageTool(m[1]);
-        const sig = (m ? m[1] : "note") + "|" + (isErr ? "err" : hasImg ? "img" : "result");
+        const sig = (m ? m[1] : "note") + "|" + (isErr ? "err" : hasImg ? "img" : "result") + "|v2";
         if (item.dataset.zsig !== sig || !item.classList.contains("zs-hidden") || chipGone) {
+          // The chip used to lead with the TOOL NAME ("list_dir · result"), so a
+          // scan of the column read the same name TWICE per call - once for the
+          // green ✓ card above and once here - and users reported it as "the tool
+          // runs over and over" (2026-12). It is not a second execution: this row
+          // is the OUTPUT we fed back to the model. So the bold label says what
+          // the row IS ("↳ result" / "↳ error") and the name moves to the quiet
+          // detail line, where it reads as a caption on the call above instead of
+          // a competing call of its own. (The "|v2" repaint key rewrites result
+          // chips already on screen from the old wording on the next sweep.)
           this.chip(item, {
-            label: m ? `${m[1]} · result` : "result",
+            label: isErr ? "↳ error" : "↳ result",
+            detail: m ? `${m[1]} → ${P.displayName}` : "",
             category: hasImg ? "screen" : m ? ZS.toolCategory(m[1]) : "tool",
             body: txt, phase: isErr ? "err" : "result",
             cls: isErr ? "err" : "result", whole: true,
@@ -2660,7 +2670,7 @@
       // code block on a COLD page load - the dataset.zsCode cache only helps
       // WITHIN a session, since it needs to observe the block live to capture
       // it before disposal; reported live: every past tool-call chip vanished
-      // after a page reload, leaving only its "· result" box). The turn's own
+      // after a page reload, leaving only its "↳ result" box). The turn's own
       // text no longer "looks like" a command, but the VERY NEXT turn being
       // our injected result (`Output of 'name'`) is definitive proof it WAS
       // one - settle it from that evidence instead of leaving the chip gone.
@@ -3002,6 +3012,12 @@
     let cover, coverRaf, barRaf;
     let openMenuFn = null; // set by build(); lets the popup force the panel open via runtime message
     let bridgeOk = false, workspaceReady = false, workspaceProbePending = false, workspaceProbeAt = 0;
+    // Status SIGNATURE the last workspace probe ran under (see the probe block in
+    // setStatus). When none of its fields move, the probe's answer cannot have
+    // moved either, so no re-probe is due - this is what replaced the old blind
+    // tick that re-ran list_dir from every open tab, for hours, forever.
+    let workspaceProbeSig = null;
+    let workspaceProbeSigDirty = false; // signature moved since the last probe
     let studioDown = false, placeDown = false, appDown = false, addonOk = false, studioProcUp = false;
     let wasConnected = false, bridgeBannerEl = null;
 
@@ -3817,8 +3833,29 @@
           setupSeen = true;
           try { chrome.storage.local.set({ zsSetupSeen: true }); } catch {}
         }
+        // Workspace probe throttle. The old rule was a blind 5 s tick (re-entrancy
+        // in renderBar could even run it twice in a row), which re-ran list_dir
+        // from every open tab for as long as the app stayed up - measured in the
+        // 2026-12-01 bridge log: turn-less probes were 1,477 of the 2,177 tool
+        // calls (68%), 1,164 of them list_dir, none of them work the model asked
+        // for. The probe answers "is a folder open in VS Code", and that can only
+        // change when the BRIDGE STATUS changes (connection, target, a server
+        // coming alive, its tool counts moving), so those fields are a SIGNATURE:
+        // a move marks the probe DIRTY so it runs again on a 2 min cadence, while
+        // an unchanged signature costs one quiet re-check every 10 min.
+        const probeSig = [
+          serverConnected ? 1 : 0,
+          selectedTargetId,
+          selected && selected.alive ? 1 : 0,
+          (selected && selected.tools) || 0,
+          (A.bridge.servers || []).map((s) => `${s.id}:${s.alive ? 1 : 0}:${s.tools || 0}`).join(","),
+        ].join("|");
+        if (workspaceProbeSig !== null && probeSig !== workspaceProbeSig) workspaceProbeSigDirty = true;
+        workspaceProbeSig = probeSig;
+        const probeGap = workspaceProbeSigDirty ? 120000 : 600000;
         if (selectedTargetId === "vscode" && serverConnected && !workspaceProbePending &&
-            Date.now() - workspaceProbeAt >= 5000) {
+            Date.now() - workspaceProbeAt >= probeGap) {
+          workspaceProbeSigDirty = false;
           workspaceProbeAt = Date.now();
           workspaceProbePending = true;
           ensureTools(false).then(() => {
@@ -4933,7 +4970,7 @@
     // (with its attached image) and the caption fills a tick later - so the raw
     // output would flash until a post-send sweep nudge. We know the newest user
     // turn in this window is ours: hide it on sight (blank, no raw text), and let
-    // the normal sweep swap in the real "· result" chip when the caption lands.
+    // the normal sweep swap in the real "↳ result" chip when the caption lands.
     if (A.injectHideUntil && Date.now() < A.injectHideUntil) {
       const users = items.filter((it) => P.isUserItem(it));
       const last = users[users.length - 1];

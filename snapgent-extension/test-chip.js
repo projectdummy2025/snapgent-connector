@@ -190,5 +190,29 @@ ok("expanded state is mirrored on the turn element",
 ok("a recycled turn drops the expanded state with the rest",
   /delete item\.dataset\.zopen/.test(src));
 
+// ── 13. One tool = one visible execution ─────────────────────────────────────
+// Report 2026-12 ("Gemini keeps repeating the same tool"): TWO separate causes,
+// both real. (a) The VS Code workspace probe re-ran list_dir on a blind 120 s
+// tick from EVERY open tab while idle - 1,164 logged calls, and turn-less
+// probes were 68% of all bridge traffic in the log, work the model never asked
+// for. (b) The injected-result chip echoed the tool NAME in bold, so each single
+// call was drawn TWICE down the column and read as a second execution. These
+// pins keep both fixes in place.
+ok("the workspace probe is armed by a status signature, not a blind tick",
+  /workspaceProbeSigDirty/.test(src) && /const probeSig = \[/.test(src));
+ok("the old blind success floor is gone",
+  !/\bprobeFloor\b/.test(src) && /const probeGap = probeFailing/.test(src));
+ok("an unchanged status probes every 10 minutes",
+  /: 600000;/.test(src) && /Nothing changed → one quiet re-check every 10 min/.test(src));
+ok("a failed probe still backs off exponentially",
+  /Math\.min\(5000 \* Math\.pow\(2, Math\.min\(workspaceProbeFails, 5\)\), 300000\)/.test(src));
+ok("a moved signature re-verifies, but never faster than the old cadence",
+  /workspaceProbeSigDirty[\s\S]*?\? 120000/.test(src));
+ok("the result chip says what it is instead of re-running the tool name",
+  /label: isErr \? "↳ error" : "↳ result"/.test(src) &&
+  /detail: m \? `\$\{m\[1\]\} → \$\{P\.displayName\}` : ""/.test(src));
+ok("the result chip is visually subordinate to the call card above it",
+  /\.zs-chip\.result \{[^}]*margin-left: 18px/.test(css));
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
