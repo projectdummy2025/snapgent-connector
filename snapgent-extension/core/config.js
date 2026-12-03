@@ -179,6 +179,7 @@ const ZS = (() => {
   // is passed IN rather than branched on here, so this file keeps its rule of
   // never naming a specific site - the text lives in providers/<site>.js and
   // every other provider is untouched by definition.
+  // Natural user-first framing avoids safety-filter false positives on web AI sites.
   function buildSystemPrompt(opts = {}) {
     if (typeof opts === "string") opts = { siteName: opts };
     const {
