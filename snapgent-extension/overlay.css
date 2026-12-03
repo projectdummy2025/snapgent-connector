@@ -1502,3 +1502,10 @@ html.zs-site-chatgpt[data-theme="dark"] .zs-chip:not(.result).err .zs-chip-ic,
 html.zs-site-chatgpt.dark .zs-chip:not(.result).err .zs-chip-ic { color: #ef6b6b; }
 html.zs-site-chatgpt[data-theme="dark"] .zs-chip:not(.result).err,
 html.zs-site-chatgpt.dark .zs-chip:not(.result).err { border-color: rgba(239, 68, 68, 0.45); }
+
+
+/* Gemini: align model-response chips with Gemini's centered 760px text column */
+html.zs-site-gemini model-response > .zs-chip,
+html.zs-site-gemini .model-response-text > .zs-chip {
+  margin-left: max(0px, calc(50% - 335px)) !important;
+}
