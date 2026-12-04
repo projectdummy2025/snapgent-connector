@@ -677,30 +677,9 @@ const ZSProvider = (() => {
   };
   let _modeInFlight = false;
   async function ensureThinkMode() {
-    if (_modeInFlight) return;
-    const b = modeBtn();
-    if (!b || isReflexion()) return; // absent or already Réflexion → nothing to do
-    _modeInFlight = true;
-    try {
-      const fire = (el, t) =>
-        el.dispatchEvent(new PointerEvent(t, { bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", button: 0 }));
-      fire(b, "pointerdown"); fire(b, "pointerup"); try { b.click(); } catch {}
-      const opened = await waitFor(() => !!document.querySelector(S.modeOptHard), 2000);
-      if (opened) {
-        const opt = document.querySelector(S.modeOptHard);
-        try { opt.click(); } catch {}
-        await waitFor(isReflexion, 2000);
-      }
-      // Close the menu if it is still open (Radix closes on select, but be safe).
-      if (document.querySelector(S.modeOptHard)) {
-        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
-      }
-      diag("meta.mode.set", { reflexion: isReflexion() });
-    } catch (e) {
-      diag("meta.mode.err", { msg: String((e && e.message) || e) });
-    } finally {
-      _modeInFlight = false;
-    }
+    // Respect the user's selected mode (Fast/Instant or Thinking) instead of
+    // forcing think_hard on every start.
+    return;
   }
 
   // ── Composer readiness ──────────────────────────────────────────────────────
