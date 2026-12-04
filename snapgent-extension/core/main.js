@@ -1998,7 +1998,7 @@
           const images = A.pendingImages;
           A.pendingImages = null;
           diag("images.consumed", { count: images ? images.length : 0 });
-          await new Promise((r) => setTimeout(r, 1200 + Math.floor(Math.random() * 1300)));
+          await new Promise((r) => setTimeout(r, 400 + Math.floor(Math.random() * 500)));
           if (A.stop) break;
           base = await submitAndGetBase(toSend, images);
         }
@@ -2722,7 +2722,7 @@
         } else {
           decorate.toolBox(startRes.item, "Loading commands", "done", `${activeTools().length} commands`, true);
         }
-        await new Promise((r) => setTimeout(r, 1200 + Math.floor(Math.random() * 1300)));
+        await new Promise((r) => setTimeout(r, 400 + Math.floor(Math.random() * 500)));
         if (!alive() || A.stop) return;
         const base2 = await submitAndGetBase(toolFeedback);
         const readyRes = await waitForResponse(base2, 120000); // wait for "I'm ready" reply

@@ -114,7 +114,7 @@ const ZSProvider = (() => {
   // Meta streams with a hard stop-button signal for the WHOLE generation (incl.
   // the "Réflexion" reasoning phase), so idle windows can be tight (like Gemini).
   const timings = {
-    GEN_IDLE_MS: 3500,
+    GEN_IDLE_MS: 1500,
     REASON_IDLE_MS: 12000,
     WARMUP_MS: 45000,
     REASON_NOREPLY_MS: 90000,
@@ -445,7 +445,9 @@ const ZSProvider = (() => {
     // early, the loop abandoned the turn, lastGenAt went stale, and the eventual
     // command landed orphaned ("not run").
     if (stopButton()) return true;
-    return grewWithin(timings.GEN_IDLE_MS);
+    const last = assistantItems().slice(-1)[0];
+    const hasCode = !!(last && last.querySelector(`${S.codeWrap}, pre`));
+    return grewWithin(hasCode ? timings.GEN_IDLE_MS : 3500);
   }
   const isGenerating = genActive;
   const isBusyNow = genActive;
