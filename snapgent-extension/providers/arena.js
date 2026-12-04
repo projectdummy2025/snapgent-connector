@@ -113,8 +113,9 @@ const ZSProvider = (() => {
   // on a single candidate so a 2-slide carousel can never desync the loop.
   function proseOf(item) {
     if (!item) return null;
-    const slide = item.querySelector(S.slide);
-    return slide ? slide.querySelector(S.box) : item.querySelector(S.box);
+    const scope = item.querySelector(S.slide) || item;
+    const boxes = [...scope.querySelectorAll(S.box)];
+    return boxes.length ? boxes[boxes.length - 1] : null;
   }
 
   // A carousel container is never right-aligned, so it classifies as assistant.

@@ -5991,9 +5991,14 @@
     // historical command can be re-dispatched (user rule, 14 Nov 2026).
     if (scrollSuppressed()) return;
     if (P.isGenerating()) return;
-    if (Date.now() - A.lastGenAt > RESUME_FRESH_MS) return; // not a fresh live turn
     const item = P.lastAssistant();
     if (!item || item.dataset.zloop) return;
+    const obsKey = turnKey(item);
+    if (obsKey && A._lastObservedTurnKey !== obsKey) {
+      A._lastObservedTurnKey = obsKey;
+      A.lastGenAt = Date.now();
+    }
+    if (Date.now() - A.lastGenAt > RESUME_FRESH_MS) return; // not a fresh live turn
     // Never resume the turn that already existed when this session started - it is
     // a reload-restored generation, not a reply to one of our sends (see
     // A.bootBaselineId). Guards the "execute_luau leaked into the new chat" bug.
