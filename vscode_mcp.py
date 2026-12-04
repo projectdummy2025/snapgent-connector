@@ -22,6 +22,9 @@ IGNORED_DIRECTORIES = {
 }
 MAX_RESULTS = 500
 MAX_FILE_CHARS = 200_000
+MAX_READ_FILE_CHARS = 25_000
+MAX_READ_FILES_COUNT = 10
+MAX_READ_FILES_TOTAL_CHARS = 30_000
 SAFE_PROJECT_SCRIPTS = {"build", "check", "format", "lint", "test", "typecheck"}
 
 
@@ -297,15 +300,39 @@ def read_file(path: str) -> str:
     if not target.is_file():
         raise FileNotFoundError(f"File not found: {path}")
     content = target.read_text(encoding="utf-8", errors="replace")
-    if len(content) > MAX_FILE_CHARS:
-        return content[:MAX_FILE_CHARS] + "\n[truncated]"
+    if len(content) > MAX_READ_FILE_CHARS:
+        return (
+            content[:MAX_READ_FILE_CHARS]
+            + "\n[truncated — use read_file_lines(path, start_line, end_line) to read more]"
+        )
     return content
 
 
 def read_files(paths: List[str]) -> List[Dict[str, str]]:
-    if len(paths) > 50:
-        raise ValueError("Read at most 50 files per request.")
-    return [{"path": path, "content": read_file(path)} for path in paths]
+    if len(paths) > MAX_READ_FILES_COUNT:
+        raise ValueError(f"Read at most {MAX_READ_FILES_COUNT} files per request; use read_file_lines for large reads.")
+    results: List[Dict[str, str]] = []
+    remaining = MAX_READ_FILES_TOTAL_CHARS
+    found_any = False
+    first_error: Optional[Exception] = None
+    for path in paths:
+        try:
+            content = read_file(path)
+            found_any = True
+            if remaining <= 0:
+                results.append({"path": path, "error": "Skipped: batch character budget reached. Use read_file_lines."})
+                continue
+            if len(content) > remaining:
+                content = content[:remaining] + "\n[truncated — batch budget reached; use read_file_lines]"
+            remaining -= len(content)
+            results.append({"path": path, "content": content})
+        except FileNotFoundError as exc:
+            if first_error is None:
+                first_error = exc
+            results.append({"path": path, "error": str(exc)})
+    if not found_any and first_error is not None:
+        raise first_error
+    return results
 
 
 def read_file_lines(path: str, start_line: int = 1, end_line: int = 200) -> str:
@@ -628,7 +655,7 @@ TOOLS = [
     _tool("find_files", "Find workspace files by glob pattern.", {"path": STR, "pattern": STR}),
     _tool("search_files", "Search text in workspace files.", {"path": STR, "query": STR, "file_pattern": STR, "case_sensitive": {"type": "boolean"}}, ["path", "query"]),
     _tool("read_file", "Read a UTF-8 text file in the workspace.", {"path": STR}, ["path"]),
-    _tool("read_files", "Read up to 50 workspace files.", {"paths": {"type": "array", "items": STR}}, ["paths"]),
+    _tool("read_files", "Read up to 10 workspace files (bounded total size; prefer read_file_lines for large files).", {"paths": {"type": "array", "items": STR}}, ["paths"]),
     _tool("read_file_lines", "Read a bounded line range from a workspace file.", {"path": STR, "start_line": {"type": "integer", "minimum": 1}, "end_line": {"type": "integer", "minimum": 1}}, ["path"]),
     _tool("get_file_info", "Get size, type, extension, and modification time for a workspace path.", {"path": STR}, ["path"]),
     _tool("get_file_outline", "List class and function declarations from a source file.", {"path": STR}, ["path"]),
