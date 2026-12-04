@@ -393,12 +393,7 @@ const ZSProvider = (() => {
         }
       }
 
-      // Legacy DeepSeek UI only: if a separate DeepThink toggle still exists, turn
-      // it ON once. We do NOT hide it anymore, so thinking stays user-toggleable.
-      const deepThink = findToggleBy(RE.deepThink);
-      if (deepThink && isPressedOff(deepThink)) {
-        try { deepThink.click(); } catch (e) { diag("mode_fallback", { reason, target: "deepThink", error: String(e && e.message || e) }); }
-      }
+      // Leave DeepThink toggle to the user's choice.
 
       // Search must be off (it derails the agent). Best-effort; absent in Expert.
       const search = findToggleBy(RE.searchMode);
@@ -426,7 +421,7 @@ const ZSProvider = (() => {
       // legacy toggle is actually present (V4 has none).
       const anyModel = state.expertOn || state.visionOn || state.instantOn ||
         (!state.expertFound && !state.visionFound && !state.instantFound);
-      if (anyModel && state.searchOff && (state.deepThinkOn || !state.deepThinkFound)) break;
+      if (anyModel && state.searchOff) break;
       await sleep(120);
     }
     state = composerModeState();
