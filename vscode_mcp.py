@@ -373,6 +373,45 @@ def write_file(path: str, content: str) -> str:
     return f"Saved {_relative(target, root)}"
 
 
+def _resolve_unique_span(content: str, old_text: str) -> str | None:
+    """Return the exact substring in content if a safe normalized match is unique."""
+    old_lines = old_text.replace("\r\n", "\n").split("\n")
+    content_lines = content.splitlines(keepends=True)
+    if not old_lines or len(old_lines) > len(content_lines):
+        return None
+    norm_old = [line.rstrip() for line in old_lines]
+    norm_content = [line.rstrip("\r\n").rstrip() for line in content_lines]
+    matches = []
+    span_len = len(norm_old)
+    for i in range(len(norm_content) - span_len + 1):
+        if norm_content[i : i + span_len] == norm_old:
+            matches.append("".join(content_lines[i : i + span_len]))
+            if len(matches) > 1:
+                return None
+    if len(matches) != 1:
+        return None
+    matched = matches[0]
+    if not old_text.endswith("\n") and matched.endswith(("\r\n", "\n")):
+        matched = matched.rstrip("\r\n")
+    return matched
+
+
+def _closest_match_hint(content: str, old_text: str) -> str:
+    """Provide a short line-number hint when old_text is not found."""
+    probes = [ln.strip() for ln in old_text.splitlines() if len(ln.strip()) >= 8]
+    if not probes:
+        return ""
+    lines = content.splitlines()
+    for probe in probes[:3]:
+        for idx, line in enumerate(lines, start=1):
+            if probe in line:
+                start = max(1, idx - 1)
+                end = min(len(lines), idx + 2)
+                snippet = "\n".join(f"{n}: {lines[n - 1]}" for n in range(start, end + 1))
+                return f"\nClosest match around line {idx}:\n{snippet}"
+    return ""
+
+
 def edit_file(path: str, old_text: str, new_text: str, replace_all: bool = False) -> str:
     if not old_text:
         raise ValueError("old_text cannot be empty.")
@@ -382,8 +421,13 @@ def edit_file(path: str, old_text: str, new_text: str, replace_all: bool = False
         raise FileNotFoundError(f"File not found: {path}")
     content = target.read_text(encoding="utf-8", errors="replace")
     occurrences = content.count(old_text)
+    if occurrences == 0 and not replace_all:
+        resolved = _resolve_unique_span(content, old_text)
+        if resolved is not None:
+            old_text = resolved
+            occurrences = 1
     if occurrences == 0:
-        raise ValueError("The exact old_text was not found.")
+        raise ValueError(f"The exact old_text was not found.{_closest_match_hint(content, old_text)}")
     if not replace_all and occurrences != 1:
         raise ValueError(f"old_text occurs {occurrences} times; provide a unique snippet or set replace_all.")
     updated = content.replace(old_text, new_text) if replace_all else content.replace(old_text, new_text, 1)
@@ -479,8 +523,14 @@ def apply_patch(path: str, edits: List[Dict[str, Any]]) -> str:
         if not isinstance(old_text, str) or not old_text or not isinstance(new_text, str):
             raise ValueError(f"Edit {index} needs a non-empty old_text and a string new_text.")
         occurrences = content.count(old_text)
+        if occurrences == 0:
+            resolved = _resolve_unique_span(content, old_text)
+            if resolved is not None:
+                old_text = resolved
+                occurrences = 1
         if occurrences != 1:
-            raise ValueError(f"Edit {index}: old_text occurs {occurrences} times; it must match exactly once. No changes were written.")
+            hint = _closest_match_hint(content, old_text) if occurrences == 0 else ""
+            raise ValueError(f"Edit {index}: old_text occurs {occurrences} times; it must match exactly once. No changes were written.{hint}")
         content = content.replace(old_text, new_text, 1)
     target.write_text(content, encoding="utf-8")
     return f"Patched {_relative(target, root)} ({len(edits)} edit(s))"
