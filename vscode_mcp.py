@@ -20,7 +20,11 @@ IGNORED_DIRECTORIES = {
     ".git", ".hg", ".svn", ".venv", "venv", "node_modules",
     "__pycache__", ".pytest_cache", ".mypy_cache", ".next", "dist", "build",
 }
-MAX_RESULTS = 500
+MAX_RESULTS = 200
+MAX_TREE_ITEMS = 150
+MAX_TREE_FILES_PER_DIR = 20
+MAX_SEARCH_DETAILED = 30
+MAX_COMMAND_CHARS = 12_000
 MAX_FILE_CHARS = 200_000
 MAX_READ_FILE_LINES = 200
 MAX_READ_FILE_CHARS = 12_000
@@ -157,6 +161,23 @@ def _iter_files(base: Path) -> Iterable[Path]:
             yield Path(current) / name
 
 
+def _digest_command_output(output: str) -> str:
+    if len(output) <= MAX_COMMAND_CHARS:
+        return output
+    lines = output.splitlines()
+    total = len(lines)
+    head = lines[:15]
+    tail = lines[-60:]
+    err_re = re.compile(r"(error|fail|exception|traceback|assert|warning|passed|failed)", re.IGNORECASE)
+    signal = [ln for ln in lines[15:-60] if err_re.search(ln)][:40]
+    parts = head
+    if signal:
+        parts += [f"... [{len(signal)} error/summary lines extracted] ..."] + signal
+    parts += [f"... [showing last {len(tail)} of {total} lines] ..."] + tail
+    digested = "\n".join(parts)
+    return digested[:MAX_COMMAND_CHARS]
+
+
 def _run_process(command: List[str], root: Path, timeout: int = 30) -> str:
     result = subprocess.run(
         command,
@@ -170,11 +191,12 @@ def _run_process(command: List[str], root: Path, timeout: int = 30) -> str:
         check=False,
     )
     output = result.stdout.strip() or result.stderr.strip() or "(no output)"
+    digested = _digest_command_output(output)
     if result.returncode:
         raise RuntimeError(
-            f"Command exited with status {result.returncode}:\n{output[:MAX_FILE_CHARS]}"
+            f"Command exited with status {result.returncode}:\n{digested}"
         )
-    return output[:MAX_FILE_CHARS]
+    return digested
 
 
 def get_workspace_info() -> Dict[str, Any]:
@@ -236,14 +258,36 @@ def list_tree(path: str = ".", max_depth: int = 3) -> List[Dict[str, Any]]:
             name for name in dirs
             if name not in IGNORED_DIRECTORIES
         )
-        for name in sorted(dirs) + sorted(files):
+        sorted_dirs = sorted(dirs)
+        sorted_files = sorted(files)
+        for name in sorted_dirs:
             entry_path = current_path / name
-            result.append({
-                "path": _relative(entry_path, root),
-                "type": "directory" if entry_path.is_dir() else "file",
-            })
-            if len(result) >= MAX_RESULTS:
+            result.append({"path": _relative(entry_path, root), "type": "directory"})
+            if len(result) >= MAX_TREE_ITEMS:
                 return result
+        if len(sorted_files) > MAX_TREE_FILES_PER_DIR:
+            ext_counts: Dict[str, int] = {}
+            for name in sorted_files:
+                ext = Path(name).suffix or "(no ext)"
+                ext_counts[ext] = ext_counts.get(ext, 0) + 1
+            top_exts = ", ".join(
+                f"{ext}({cnt})"
+                for ext, cnt in sorted(ext_counts.items(), key=lambda x: -x[1])[:4]
+            )
+            result.append({
+                "path": _relative(current_path, root),
+                "type": "summary",
+                "file_count": len(sorted_files),
+                "top_extensions": top_exts,
+            })
+            if len(result) >= MAX_TREE_ITEMS:
+                return result
+        else:
+            for name in sorted_files:
+                entry_path = current_path / name
+                result.append({"path": _relative(entry_path, root), "type": "file"})
+                if len(result) >= MAX_TREE_ITEMS:
+                    return result
         if depth >= depth_limit:
             dirs[:] = []
     return result
@@ -288,11 +332,27 @@ def search_files(path: str, query: str, file_pattern: str = "*", case_sensitive:
                 matches.append({
                     "path": _relative(file_path, root),
                     "line": line_number,
-                    "text": line[:500],
+                    "text": line[:220],
                 })
                 if len(matches) >= MAX_RESULTS:
-                    return matches
-    return matches
+                    break
+        if len(matches) >= MAX_RESULTS:
+            break
+    if len(matches) <= MAX_SEARCH_DETAILED:
+        return matches
+    counts: Dict[str, int] = {}
+    for m in matches:
+        counts[m["path"]] = counts.get(m["path"], 0) + 1
+    summary = [
+        {"path": p, "matches": c}
+        for p, c in sorted(counts.items(), key=lambda x: -x[1])[:25]
+    ]
+    return matches[:15] + [{
+        "summary_by_file": summary,
+        "shown_matches": 15,
+        "total_matches_scanned": len(matches),
+        "note": "Many matches found; narrow query/file_pattern or inspect top files with read_file_lines.",
+    }]
 
 
 def read_file(path: str) -> str:
@@ -306,9 +366,18 @@ def read_file(path: str) -> str:
         head = "".join(lines[:MAX_READ_FILE_LINES])
         if len(head) > MAX_READ_FILE_CHARS:
             head = head[:MAX_READ_FILE_CHARS]
+        outline_note = ""
+        try:
+            outline = get_file_outline(path)
+            if outline:
+                items = ", ".join(f"{o['name']}:{o['line']}" for o in outline[:40])
+                more = f" (+{len(outline) - 40} more)" if len(outline) > 40 else ""
+                outline_note = f"\nOutline: {items}{more}"
+        except Exception:
+            pass
         return (
             head.rstrip("\n")
-            + f"\n\n[Showing lines 1-{MAX_READ_FILE_LINES} of {len(lines)}. Use read_file_lines(path, start_line, end_line) or search_files(path, query) to inspect further.]"
+            + f"\n\n[Showing lines 1-{MAX_READ_FILE_LINES} of {len(lines)}. Use read_file_lines(path, start_line, end_line) or search_files(path, query) to inspect further.]{outline_note}"
         )
     if len(content) > MAX_READ_FILE_CHARS:
         return (
